@@ -218,6 +218,15 @@ enum Checks {
         let long = String(repeating:"가",count:5000)
         check(Preview.start(long).count == 4002 && Preview.start(long).hasSuffix("\n…") && Preview.start("짧은 글") == "짧은 글","a long text is shown from its start")
         let calendar = Calendar.current, noon = calendar.date(from:DateComponents(year:2026,month:12,day:25,hour:12))!
+        let lines = Clip(kind:.text,text:String(repeating:"가나다 ",count:40))
+        check(lines.brief(10) == "가나다 가나다 가나…" && Clip(kind:.text,text:" 짧은\n글 ").brief() == "짧은 글","a short line for a menu")
+        var sized = Clip(kind:.image,app:"메모")
+        (sized.width,sized.height,sized.bytes) = (64,40,2048)
+        check(Clip(kind:.text,text:"가\n나").size == "3자 · 2줄" && Clip(kind:.text,text:"가나").size == "2자" && Clip(kind:.link,text:"#fff").size == "RGB 255, 255, 255"
+              && Clip(kind:.file,files:["/a","/b"]).size == "파일 2개" && sized.size.hasPrefix("64 × 40 · "),"sizes")
+        (sized.created,sized.used,sized.copies) = (noon-7200,noon-30,3)
+        check(Preview.facts(sized,now:noon).map(\.0) == ["복사한 곳","크기","마지막 사용","처음 복사","복사 횟수"] && Preview.facts(sized,now:noon)[3].1 == "2시간 전"
+              && Preview.facts(Clip(kind:.text,text:"가")).map(\.0) == ["크기","마지막 사용"],"what the preview tells about a clip")
         check(When.text(noon-30,now:noon) == "방금" && When.text(noon-300,now:noon) == "5분 전" && When.text(noon-7200,now:noon) == "2시간 전"
               && When.text(noon-day,now:noon) == "어제" && When.text(noon-10*day,now:noon) == "12월 15일" && When.text(noon-400*day,now:noon) == "2025년 11월 20일","times")
     }
@@ -255,6 +264,18 @@ enum Checks {
         check(m.marked == [picture.id,words.id],"⌘ click keeps the order")
         m.paste()
         check(wait { presses.count == 2 } && presses[1] == words.text,"different kinds go in one after another")
+        check(m.history.clips.prefix(2).map(\.id) == [picture.id,words.id],"and move to the top like any pasted clip")
+        check(Several.note([picture,words],pasting:true).contains("하나씩") && Several.note([words,words],pasting:true).contains("한 번에 붙여넣")
+              && Several.note([words,words],pasting:false).contains("복사합니다"),"what ↩ will do is told beforehand")
+
+        m.show(); m.step(1,marking:true)
+        let upper = m.shown[0], lower = m.shown[1]
+        m.toggle(lower)
+        check(m.marked == [upper.id] && m.selected == upper.id,"taking one out leaves the highlight on a chosen clip")
+        m.step(1)
+        check(m.marked.isEmpty && m.selected == lower.id,"one chosen clip is let go when the highlight moves on")
+        m.toggle(upper); m.choose(m.shown[3])
+        check(m.marked == [lower.id,upper.id] && m.selected == m.shown[3].id,"several stay chosen while the highlight moves")
 
         presses = []; notes = []
         m.show()
@@ -268,7 +289,7 @@ enum Checks {
 
         m.access = false
         presses = []
-        m.show(); m.paste()
+        m.show(); m.selected = m.shown.first { $0.kind == .text }!.id; m.paste()
         check(presses.isEmpty && notes.last?.contains("권한") == true && m.board.string(forType:.string) == m.shown[0].text,"without permission it is copied")
         m.show(); m.selected = m.shown.first { $0.kind == .file }!.id; m.history.update(m.selected!) { $0.files = ["/nowhere/a"] }; m.refresh()
         let before = m.board.changeCount
@@ -308,6 +329,12 @@ enum Checks {
         check(m.key(kVK_DownArrow,.command) && m.selected == m.shown[last].id && m.key(kVK_PageDown,[]) && m.selected == m.shown[last].id,"⌘↓ goes to the end and stops there")
         check(m.key(kVK_PageUp,[]) && m.selected == m.shown[max(0,last-8)].id && m.key(kVK_UpArrow,.command) && m.selected == m.shown[0].id,"Page Up and ⌘↑")
         check(m.key(kVK_ANSI_F,.command) && !m.key(kVK_ANSI_N,[]) && !m.key(kVK_ANSI_P,[]),"⌘F is taken and letters are typed")
+        let pair = Array(m.shown.filter { $0.kind == .text }.prefix(2)), before = m.history.clips.count
+        m.scope = .pinned
+        m.selected = pair[0].id; m.toggle(pair[1])
+        check(m.key(kVK_ANSI_J,.command) && m.history.clips.count == before+1 && m.current?.text == pair.map(\.text).joined(separator:"\n")
+              && m.marked.isEmpty && m.shown[0].id == m.selected && m.scope == .all && pair.allSatisfy(m.history.clips.contains),"⌘J makes one new text of several")
+        check(m.key(kVK_ANSI_J,.command) && m.history.clips.count == before+1 && !m.message.isEmpty,"⌘J needs more than one")
         m.board.releaseGlobally()
 
         var prefs = Preferences()
@@ -316,6 +343,10 @@ enum Checks {
         check(try! JSONDecoder().decode(Preferences.self,from:data) == prefs,"settings")
         let odd = try! JSONDecoder().decode(Preferences.self,from:Data(#"{"days":7,"key":"new key"}"#.utf8))
         check(odd == prefs,"one unknown setting leaves the others")
+        var dark = Preferences()
+        dark.look = .dark
+        check(try! JSONDecoder().decode(Preferences.self,from:JSONEncoder().encode(dark)).look == .dark && Look.dark.appearance?.name == .darkAqua && Look.system.appearance == nil
+              && (try! JSONDecoder().decode(Preferences.self,from:Data(#"{"look":"purple"}"#.utf8))).look == .system,"light or dark")
 
         func saved(_ json: String) -> Shortcut { try! JSONDecoder().decode(Preferences.self,from:Data(json.utf8)).key }
         check(Preferences().key == .standard && Shortcut.standard == Shortcut(code:kVK_ANSI_V,[.shift,.command]) && Shortcut.standard.label.hasPrefix("⇧⌘"),"⇧⌘V opens the list")
@@ -453,6 +484,23 @@ enum Checks {
         let first = m.current!.text
         m.paste(as:.oneLine)
         check(pasted.last?.contains("\n") == false && pasted.last?.hasPrefix("신제품 기획안") == true && m.shown[0].text == first,"the clip itself stays")
+        check(Recast.noBlanks.apply("가\n\n \n나\r\n\r\n다") == "가\n나\n다","blank lines go")
+        check(Recast.otherKeys.apply("dkssudgktpdy 2024 OK") == "안녕하세요 2024 OK" && Recast.otherKeys.apply("ㅗ디ㅣㅐ 재깅") == "hello world"
+              && Recast.otherKeys.apply("hello 😀") == "hello 😀","the other input source, word by word")
+        check(Address.readable("https://ko.wikipedia.org/wiki/%ED%95%9C%EA%B8%80?a=%20b%2Fc") == "https://ko.wikipedia.org/wiki/한글?a=%20b%2Fc"
+              && Address.readable("100%EC 할인 %FF%FE %E") == "100%EC 할인 %FF%FE %E","Hangul in an address is spelled out and nothing else changes")
+        check(Address.untracked("https://example.com/a?utm_source=x&id=7&fbclid=abc#top") == "https://example.com/a?id=7#top"
+              && Address.untracked("https://youtu.be/abc?si=xyz") == "https://youtu.be/abc" && Address.untracked("https://example.com/?si=1&q=%EA%B0%80+b") == "https://example.com/?si=1&q=%EA%B0%80+b"
+              && Address.untracked("utm_source=x 라는 글") == "utm_source=x 라는 글","names that follow a visitor leave a link")
+        check(Recast.untracked.apply("https://a.example/?gclid=1\n메모") == "https://a.example/\n메모","line by line")
+        func recasts() -> [String] { m.actions(m.subjects).flatMap { $0 }.first { $0.title == "바꿔서 붙여넣기" }?.more.map(\.title) ?? [] }
+        choose(.link)
+        check(recasts().contains("한영 자판 바꾸기") && !recasts().contains("주소의 한글 풀기") && !recasts().contains("주소의 추적 꼬리표 지우기"),"a tidy link is offered no tidying")
+        m.take(Demo.text("https://example.com/%ED%95%9C?utm_medium=mail","a","a",minutes:0)); m.show()
+        check(recasts().contains("주소의 한글 풀기") && recasts().contains("주소의 추적 꼬리표 지우기"),"a link that can be tidied")
+        m.paste(as:.untracked)
+        check(pasted.last == "https://example.com/%ED%95%9C","tidied on the way out")
+        _ = m.history.remove(m.shown[0].id); m.refresh()
 
         func titles(_ clips: [Clip]) -> [String] { m.actions(clips).flatMap { $0 }.map(\.title) }
         choose(.image)
@@ -463,11 +511,13 @@ enum Checks {
         m.step(1,marking:true)
         check(!titles(m.subjects).contains("고치기…") && titles(m.subjects).contains("지우기"),"several clips are not changed at once")
         let other = m.shown.last!
+        check(titles(m.subjects).contains("하나로 합치기") == m.subjects.allSatisfy(\.isWords),"texts can become one")
         check(m.targets(other) == [other] && m.targets(m.subjects[0]).count == 2,"a right click takes the chosen clips along")
         m.aim(other)
         check(m.marked.isEmpty && m.selected == other.id,"a right click elsewhere starts over")
         let menu = ActionItem.menu(m.actions(m.subjects))
         guard let last = menu.items.last as? ActionItem else { check(false,"menu"); return }
+        check(menu.items.first?.badge?.stringValue == "↩" && last.badge?.stringValue == "⌘⌫" && menu.items.first { $0.hasSubmenu }?.badge == nil,"the menu names the keys")
         let total = m.history.clips.count
         menu.performActionForItem(at:menu.index(of:last))
         check(last.title == "지우기" && m.history.clips.count == total-1 && !m.history.clips.contains(other),"the menu does what it says")

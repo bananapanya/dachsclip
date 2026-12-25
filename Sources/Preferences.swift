@@ -1,8 +1,22 @@
 import AppKit
 import ServiceManagement
 
+/// Light or dark, whatever the Mac is set to.
+enum Look: String, Codable, CaseIterable {
+    case system, light, dark
+    var name: String {
+        switch self {
+        case .system: return "시스템 설정대로"
+        case .light: return "밝게"
+        case .dark: return "어둡게"
+        }
+    }
+    var appearance: NSAppearance? { self == .system ? nil : NSAppearance(named:self == .dark ? .darkAqua : .aqua) }
+}
+
 struct Preferences: Codable, Equatable {
     var key = Shortcut.standard
+    var look = Look.system
     var days = 30
     var megabytes = 1024
     var paste = true
@@ -22,6 +36,7 @@ struct Preferences: Codable, Equatable {
         let box = try decoder.container(keyedBy:CodingKeys.self)
         func value<T:Decodable>(_ key: CodingKeys, _ fallback: T) -> T { (try? box.decodeIfPresent(T.self,forKey:key)) ?? fallback }
         key = value(.key,key)
+        look = value(.look,look)
         days = value(.days,days)
         megabytes = value(.megabytes,megabytes)
         paste = value(.paste,paste)

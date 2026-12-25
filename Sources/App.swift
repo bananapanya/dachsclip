@@ -132,6 +132,7 @@ final class DachsClip: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenu
             return self.model.key(Int(event.keyCode),event.modifierFlags,composing:editor?.hasMarkedText() == true,
                                   editing:(editor?.selectedRange().length ?? 0) > 0,repeated:event.isARepeat) ? nil : event
         }
+        NSApp.appearance = model.prefs.look.appearance
         makeItem()
         model.access = ControlPermission.granted
         installKey()
@@ -179,6 +180,7 @@ final class DachsClip: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenu
     private func apply(_ old: Preferences) {
         let now = model.prefs
         if now.key != old.key { installKey() }
+        if now.look != old.look { NSApp.appearance = now.look.appearance }
         if now.readImages && !old.readImages { model.readMissing() }
         if now.paused != old.paused { if now.paused { watcher.stop() } else { watcher.start() } }
         if now.keeping != old.keeping, model.history.prune(now.keeping) > 0 { model.refresh() }
@@ -318,6 +320,16 @@ final class DachsClip: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenu
         }
         add("기록 열기",#selector(openList))
         add("새 글 쓰기",#selector(composeText))
+        // For the hand that is on the mouse: the latest clips and the kept ones, without opening the list.
+        let clips = model.history.clips
+        for (title,some) in [("최근 기록",Array(clips.prefix(10))),("고정한 기록",Array(clips.filter(\.pinned).prefix(20)))] where !some.isEmpty {
+            let list = NSMenu(title:title)
+            for clip in some {
+                add(clip.brief(),#selector(pasteClip(_:)),clip.id,to:list)
+                list.items.last?.image = NSImage(systemSymbolName:clip.kind.symbol,accessibilityDescription:clip.kind.name)
+            }
+            menu.addItem(withTitle:title,action:nil,keyEquivalent:"").submenu = list
+        }
         menu.addItem(.separator())
         add(model.prefs.paused ? "기록 다시 시작" : "기록 멈추기",#selector(togglePause))
         if !model.prefs.paused { add("1시간만 멈추기",#selector(pauseHour)) }
@@ -338,6 +350,10 @@ final class DachsClip: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenu
         return menu
     }
     @objc private func nextItem() { model.pasteNext() }
+    @objc private func pasteClip(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? UUID, let clip = model.history.clips.first(where:{ $0.id == id }) else { return }
+        model.paste([clip])
+    }
     @objc private func endQueue() { model.endQueue() }
     @objc private func openList() { show() }
     @objc private func composeText() { if model.draft == nil { model.compose() }; show() }

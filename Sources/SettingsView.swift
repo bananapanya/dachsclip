@@ -31,6 +31,9 @@ struct SettingsView: View {
                 Toggle("로그인 시 자동 실행",isOn:Binding(get:{ login },set:{ loginNote = LoginItem.set($0); login = LoginItem.on }))
                 if !loginNote.isEmpty { note(loginNote) }
             }
+            Section("화면") {
+                Picker("모양",selection:$model.prefs.look) { ForEach(Look.allCases,id:\.self) { Text($0.name).tag($0) } }
+            }
             Section("붙여넣기") {
                 Toggle("고르면 바로 붙여넣기",isOn:$model.prefs.paste)
                 if model.prefs.paste && !model.access {

@@ -137,19 +137,32 @@ final class ClipModel: ObservableObject {
             else if !marked.contains(id) { marked.append(id) }
         }
         selected = shown[next].id
+        dropLoneMark()
     }
     /// Moves without going around, for Page Up, Page Down and the two ends.
     func move(to index: Int) {
         guard !shown.isEmpty else { return }
         selected = shown[min(shown.count-1,max(0,index))].id
+        dropLoneMark()
     }
     func move(by rows: Int) { move(to:(shown.firstIndex { $0.id == selected } ?? 0)+rows) }
+    /// A click without ⌘.
+    func choose(_ clip: Clip) {
+        selected = clip.id
+        dropLoneMark()
+    }
+    func unmark() { marked = [] }
+    /// One chosen clip is the highlighted one. Once the highlight moves on, its number would name a clip that ↩ no longer means.
+    private func dropLoneMark() { if marked.count == 1, marked[0] != selected { marked = [] } }
     func toggle(_ clip: Clip) {
-        if let index = marked.firstIndex(of:clip.id) { marked.remove(at:index) }
-        else {
-            if marked.isEmpty, let selected, selected != clip.id { marked = [selected] }
-            marked.append(clip.id)
+        if let index = marked.firstIndex(of:clip.id) {
+            marked.remove(at:index)
+            // The highlight stays on a clip that ↩ acts on.
+            selected = marked.last ?? clip.id
+            return
         }
+        if marked.isEmpty, let selected, selected != clip.id { marked = [selected] }
+        marked.append(clip.id)
         selected = clip.id
     }
 
@@ -208,7 +221,8 @@ final class ClipModel: ObservableObject {
         case .one(let clip):
             guard put(clip,plain:plain) else { return }
         case .text(let text):
-            wrote(Board.write(text:text,to:board))
+            guard let change = Board.write(text:text,to:board) else { message = "클립보드에 쓰지 못했습니다"; return }
+            wrote(change)
         case .files(let paths):
             guard let change = Board.write(files:paths,to:board) else { fail(clips[0]); return }
             wrote(change)
@@ -217,6 +231,7 @@ final class ClipModel: ObservableObject {
                 message = "종류가 다른 항목을 한 번에 붙여넣으려면 권한이 필요합니다"
                 return
             }
+            clips.reversed().forEach { history.touch($0.id) }
             close()
             series(clips[...],plain:plain)
             return
@@ -238,7 +253,9 @@ final class ClipModel: ObservableObject {
         guard let plan = PastePlan.make(clips) else { return }
         switch plan {
         case .one(let clip): guard put(clip,plain:false) else { return }
-        case .text(let text): wrote(Board.write(text:text,to:board))
+        case .text(let text):
+            guard let change = Board.write(text:text,to:board) else { message = "클립보드에 쓰지 못했습니다"; return }
+            wrote(change)
         case .files(let paths):
             guard let change = Board.write(files:paths,to:board) else { fail(clips[0]); return }
             wrote(change)
@@ -330,7 +347,7 @@ final class ClipModel: ObservableObject {
             send.append(ClipAction(title:pasting ? "이미지 속 글자 붙여넣기" : "이미지 속 글자 복사",key:"⌘T") { [weak self] in self?.pasteWords() })
         }
         if words {
-            send.append(ClipAction(title:pasting ? "바꿔서 붙여넣기" : "바꿔서 복사",more:Recast.allCases.map { recast in
+            send.append(ClipAction(title:pasting ? "바꿔서 붙여넣기" : "바꿔서 복사",more:Recast.allCases.filter { $0.fits(clips) }.map { recast in
                 ClipAction(title:recast.rawValue) { [weak self] in self?.paste(as:recast) }
             }))
         }
@@ -341,6 +358,7 @@ final class ClipModel: ObservableObject {
         if one, first.kind == .image { use.append(ClipAction(title:"파일로 저장…",key:"⌘S") { [weak self] in self?.saveImage() }) }
         var change = [ClipAction]()
         if one { change.append(ClipAction(title:first.isWords ? "고치기…" : "이름 붙이기…",key:"⌘E") { [weak self] in self?.edit() }) }
+        else if words { change.append(ClipAction(title:"하나로 합치기",key:"⌘J") { [weak self] in self?.merge() }) }
         change.append(ClipAction(title:clips.contains { !$0.pinned } ? "고정" : "고정 풀기",key:"⌘P") { [weak self] in self?.pin() })
         change.append(ClipAction(title:"지우기",key:"⌘⌫") { [weak self] in self?.remove() })
         return [send,use,change].filter { !$0.isEmpty }
@@ -381,6 +399,24 @@ final class ClipModel: ObservableObject {
             message = "저장하고 고정했습니다"
         } else { message = "그 사이에 지워진 기록입니다" }
         endDraft()
+    }
+
+    /// Makes one new text of the chosen ones, in the order they were chosen. They stay as they are.
+    func merge() {
+        let clips = subjects
+        guard clips.count > 1, clips.allSatisfy(\.isWords) else { message = "⇧↑↓로 글을 두 개 이상 고르세요"; return }
+        let joined = clips.map(\.text).joined(separator:"\n")
+        guard joined.utf8.count <= Board.limit else { message = "하나로 합치기에는 너무 큽니다"; return }
+        let made = history.add(Board.capture(joined))
+        marked = []
+        refresh()
+        if !shown.contains(where:{ $0.id == made.id }) {
+            search("")
+            scope = .all
+            refresh(reset:true)
+        }
+        selected = made.id
+        message = "\(clips.count)개를 새 글 하나로 합쳤습니다 · 원래 글은 그대로 있습니다"
     }
 
     // MARK: - Changing
@@ -451,6 +487,7 @@ final class ClipModel: ObservableObject {
             case kVK_ANSI_W: close()
             case kVK_ANSI_E: if !repeated { edit() }
             case kVK_ANSI_N: if !repeated { compose() }
+            case kVK_ANSI_J: if !repeated { merge() }
             case kVK_ANSI_K: if !repeated, current != nil { openMenu() }
             case kVK_ANSI_O: if !repeated { openClips(inFinder:shift) }
             case kVK_ANSI_S: if !repeated { saveImage() }

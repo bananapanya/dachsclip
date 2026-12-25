@@ -27,8 +27,18 @@ final class Pictures: ObservableObject {
     private let icons = NSCache<NSString,NSImage>(), images = NSCache<NSString,NSImage>()
     private let queue = DispatchQueue(label:"dachsclip.pictures",qos:.userInitiated)
     /// Counted in bytes. A count would let sixty large previews take 190 MB.
-    init() { images.totalCostLimit = 48 << 20 }
+    init() { images.totalCostLimit = 48 << 20; icons.countLimit = 300 }
     func rest() { images.removeAllObjects() }
+    /// The icon of a file that is still there.
+    func icon(file path: String?) -> NSImage? {
+        guard let path else { return nil }
+        let name = "file:" + path as NSString
+        guard FileManager.default.fileExists(atPath:path) else { icons.removeObject(forKey:name); return nil }
+        if let known = icons.object(forKey:name) { return known }
+        let icon = NSWorkspace.shared.icon(forFile:path)
+        icons.setObject(icon,forKey:name)
+        return icon
+    }
     func icon(_ bundle: String?) -> NSImage? {
         guard let bundle else { return nil }
         if let known = icons.object(forKey:bundle as NSString) { return known }
@@ -100,19 +110,27 @@ struct SwatchView: View {
     }
 }
 
+/// A key as the footer and the menus name it.
+struct Keycap: View {
+    let key: String
+    var body: some View {
+        Text(key).font(.system(size:11,weight:.medium)).foregroundStyle(Color.primary.opacity(0.75))
+            .padding(.horizontal,5).frame(minWidth:20,minHeight:18)
+            .background(RoundedRectangle(cornerRadius:4.5).fill(Color.primary.opacity(0.07)))
+            .overlay(RoundedRectangle(cornerRadius:4.5).strokeBorder(Color.primary.opacity(0.07)))
+    }
+}
+
 struct ClipRow: View {
     let clip: Clip
     let index: Int
     @ObservedObject var model: ClipModel
+    @LocalState private var hovering = false
     private var chosen: Bool { model.selected == clip.id }
     private var place: Int? { model.marked.firstIndex(of:clip.id) }
     var body: some View {
         HStack(spacing:10) {
-            Group {
-                if clip.kind == .image { ClipImage(clip:clip,side:80,history:model.history,fill:true).frame(width:28,height:28).clipShape(RoundedRectangle(cornerRadius:4)) }
-                else if let swatch = clip.isWords ? Swatch(clip.text) : nil { SwatchView(swatch:swatch,radius:4,edge:chosen ? .white : Color.primary.opacity(0.2)).frame(width:20,height:20) }
-                else { Image(systemName:clip.kind.symbol).font(.system(size:14)).foregroundStyle(chosen ? Color.white : .muted) }
-            }.frame(width:28,height:28)
+            icon.frame(width:28,height:28)
             VStack(alignment:.leading,spacing:2) {
                 Marked(text:Search.line(clip.title,model.query),query:model.query).font(.system(size:13)).lineLimit(1)
                 // A name hides the content, so the second line shows it.
@@ -127,15 +145,34 @@ struct ClipRow: View {
                     .frame(minWidth:18,minHeight:18).background(Circle().fill(chosen ? Color.white.opacity(0.28) : Color.accentColor))
                     .accessibilityLabel("\(place+1)번째로 고름")
             } else if index < 9 {
-                Text("⌘\(index+1)").font(.system(size:11)).foregroundStyle(chosen ? Color.white.opacity(0.85) : .muted)
+                Text("⌘\(index+1)").font(.system(size:11)).monospacedDigit().foregroundStyle(chosen ? Color.white.opacity(0.85) : .muted)
             }
         }
         .padding(.horizontal,10).frame(height:46)
         .foregroundStyle(chosen ? Color.white : .primary)
-        .background(RoundedRectangle(cornerRadius:7).fill(chosen ? Color.chosen : place != nil ? Color.accentColor.opacity(0.14) : .clear))
+        .background(RoundedRectangle(cornerRadius:7).fill(chosen ? Color.chosen : place != nil ? Color.accentColor.opacity(0.14) : Color.primary.opacity(hovering ? 0.05 : 0)))
         .contentShape(Rectangle())
+        .onHover { hovering = $0 }
         .accessibilityElement(children:.combine)
         .accessibilityAddTraits(chosen ? [.isButton,.isSelected] : .isButton)
+        // VoiceOver has no double click.
+        .accessibilityAction { model.paste([clip]) }
+    }
+    /// A small picture, a color, the file's own icon, or a tile that says what kind it is.
+    @ViewBuilder private var icon: some View {
+        if clip.kind == .image {
+            ClipImage(clip:clip,side:80,history:model.history,fill:true).frame(width:28,height:28).clipShape(RoundedRectangle(cornerRadius:5))
+                .overlay(RoundedRectangle(cornerRadius:5).strokeBorder(Color.primary.opacity(0.12)))
+        } else if let swatch = clip.isWords ? Swatch(clip.text) : nil {
+            SwatchView(swatch:swatch,radius:5,edge:chosen ? .white : Color.primary.opacity(0.2)).frame(width:22,height:22)
+        } else if clip.kind == .file, let icon = Pictures.shared.icon(file:clip.files.first) {
+            Image(nsImage:icon).resizable().frame(width:26,height:26)
+        } else {
+            let link = clip.kind == .link
+            Image(systemName:clip.kind.symbol).font(.system(size:13,weight:.medium))
+                .foregroundStyle(chosen ? Color.white : link ? Color.accentColor : .muted).frame(width:28,height:28)
+                .background(RoundedRectangle(cornerRadius:6).fill(chosen ? Color.white.opacity(0.2) : link ? Color.accentColor.opacity(0.13) : Color.primary.opacity(0.06)))
+        }
     }
 }
 
@@ -144,8 +181,9 @@ struct Preview: View {
     let clip: Clip
     var body: some View {
         VStack(alignment:.leading,spacing:0) {
+            bar
             if let name = clip.name {
-                Marked(text:name,query:model.query).font(.system(size:14,weight:.semibold)).lineLimit(2).padding([.horizontal,.top],16)
+                Marked(text:name,query:model.query).font(.system(size:14,weight:.semibold)).lineLimit(2).padding(.horizontal,16).padding(.bottom,2)
             }
             Group {
                 switch clip.kind {
@@ -153,24 +191,52 @@ struct Preview: View {
                     ScrollView {
                         if let swatch = Swatch(clip.text) { SwatchView(swatch:swatch,radius:8).frame(height:120).padding([.horizontal,.top],16) }
                         Marked(text:Self.start(clip.text),query:model.query)
-                            .font(.system(size:13)).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading).padding(16)
+                            .font(.system(size:13)).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading).padding(.horizontal,16).padding(.vertical,10)
                     }
                 case .image:
-                    ClipImage(clip:clip,side:900,history:model.history).padding(16).frame(maxWidth:.infinity,maxHeight:.infinity)
+                    ClipImage(clip:clip,side:900,history:model.history).padding(.horizontal,16).padding(.vertical,10).frame(maxWidth:.infinity,maxHeight:.infinity)
                 case .file:
                     ScrollView {
                         VStack(alignment:.leading,spacing:10) { ForEach(clip.files.prefix(50),id:\.self,content:file) }
-                            .frame(maxWidth:.infinity,alignment:.leading).padding(16)
+                            .frame(maxWidth:.infinity,alignment:.leading).padding(.horizontal,16).padding(.vertical,10)
                     }
                 }
             }.frame(maxHeight:.infinity)
             Divider()
-            HStack(spacing:8) {
-                if let icon = Pictures.shared.icon(clip.bundle) { Image(nsImage:icon).resizable().frame(width:16,height:16) }
-                Text(details).lineLimit(1)
-                Spacer(minLength:0)
-            }.font(.system(size:11)).foregroundStyle(Color.muted).padding(.horizontal,16).frame(height:34)
+            // Two to a row. Each name is as wide as the longest in its column, and the values share the rest.
+            let facts = Self.facts(clip)
+            Grid(alignment:.leading,horizontalSpacing:8,verticalSpacing:5) {
+                ForEach(Array(stride(from:0,to:facts.count,by:2)),id:\.self) { first in
+                    GridRow {
+                        ForEach(facts[first..<min(first+2,facts.count)],id:\.0) { label,value in
+                            Text(label).foregroundStyle(Color.muted)
+                            HStack(spacing:5) {
+                                if label == Self.source, let icon = Pictures.shared.icon(clip.bundle) { Image(nsImage:icon).resizable().frame(width:14,height:14) }
+                                Text(value).lineLimit(1).truncationMode(.middle)
+                            }.frame(maxWidth:.infinity,alignment:.leading)
+                        }
+                    }
+                }
+            }.font(.system(size:11)).padding(.horizontal,16).padding(.vertical,10)
         }.id(clip.id)
+    }
+    /// What kind it is, and the same actions as the keys, for the hand that is on the mouse.
+    private var bar: some View {
+        HStack(spacing:0) {
+            Label(Swatch(clip.text) != nil && clip.isWords ? "색" : clip.kind.name,systemImage:clip.kind.symbol)
+                .font(.system(size:11,weight:.medium)).foregroundStyle(Color.muted)
+            Spacer(minLength:8)
+            if clip.kind == .link || clip.kind == .file { tool("arrow.up.forward.square","열기","⌘O") { model.openClips() } }
+            if clip.kind == .image { tool("square.and.arrow.down","파일로 저장","⌘S") { model.saveImage() } }
+            tool(clip.pinned ? "pin.fill" : "pin",clip.pinned ? "고정 풀기" : "고정","⌘P",tint:clip.pinned) { model.pin() }
+            tool("pencil",clip.isWords ? "고치기" : "이름 붙이기","⌘E") { model.edit() }
+            tool("trash","지우기","⌘⌫") { model.remove() }
+            tool("ellipsis.circle","더 보기","⌘K") { model.openMenu() }
+        }.padding(.leading,16).padding(.trailing,10).frame(height:40)
+    }
+    private func tool(_ symbol: String, _ name: String, _ key: String, tint: Bool = false, _ run: @escaping () -> Void) -> some View {
+        Button(action:run) { Image(systemName:symbol).font(.system(size:12.5)).frame(width:28,height:26).contentShape(Rectangle()) }
+            .buttonStyle(.plain).focusable(false).foregroundStyle(tint ? Color.accentColor : .muted).help(name + " " + key).accessibilityLabel(name)
     }
     /// The first part of a long text, without counting all of it.
     static func start(_ text: String, _ length: Int = 4000) -> String {
@@ -178,29 +244,67 @@ struct Preview: View {
         return part.count > length ? String(part.dropLast()) + "\n…" : text
     }
     private func file(_ path: String) -> some View {
-        let here = FileManager.default.fileExists(atPath:path)
+        let icon = Pictures.shared.icon(file:path)
         return HStack(spacing:10) {
-            if here { Image(nsImage:NSWorkspace.shared.icon(forFile:path)).resizable().frame(width:28,height:28) }
+            if let icon { Image(nsImage:icon).resizable().frame(width:28,height:28) }
             else { Image(systemName:"questionmark.square.dashed").font(.system(size:20)).foregroundStyle(Color.muted).frame(width:28,height:28) }
             VStack(alignment:.leading,spacing:1) {
                 Text((path as NSString).lastPathComponent).font(.system(size:13)).lineLimit(1)
-                Text(here ? ((path as NSString).deletingLastPathComponent as NSString).abbreviatingWithTildeInPath : "옮겨졌거나 지워졌습니다")
+                Text(icon != nil ? ((path as NSString).deletingLastPathComponent as NSString).abbreviatingWithTildeInPath : "옮겨졌거나 지워졌습니다")
                     .font(.system(size:11)).foregroundStyle(Color.muted).lineLimit(1).truncationMode(.middle)
             }
         }
     }
-    private var details: String {
-        var parts = [clip.app,When.text(clip.used)].compactMap { $0 }
-        switch clip.kind {
-        case .text, .link:
-            if let swatch = Swatch(clip.text) { parts.append(swatch.name) } else { parts.append("\(clip.text.count.formatted())자") }
-        case .image:
-            if let width = clip.width, let height = clip.height { parts.append("\(width) × \(height)") }
-            parts.append(Int64(clip.bytes).formatted(.byteCount(style:.file)))
-        case .file: parts.append("파일 \(clip.files.count)개")
+    static let source = "복사한 곳"
+    /// What is known about a clip, as names and values. The first copy is told only when it was used again later.
+    static func facts(_ clip: Clip, now: Date = Date()) -> [(String,String)] {
+        var all = [(String,String)]()
+        if let app = clip.app { all.append((source,app)) }
+        all.append(("크기",clip.size))
+        all.append(("마지막 사용",When.text(clip.used,now:now)))
+        if clip.used.timeIntervalSince(clip.created) >= 60 { all.append(("처음 복사",When.text(clip.created,now:now))) }
+        if clip.copies > 1 { all.append(("복사 횟수","\(clip.copies)번")) }
+        return all
+    }
+}
+
+/// Takes the place of the preview while several clips are chosen: what ↩ will do with them, in their order.
+struct Several: View {
+    @ObservedObject var model: ClipModel
+    let clips: [Clip]
+    var body: some View {
+        VStack(alignment:.leading,spacing:0) {
+            VStack(alignment:.leading,spacing:4) {
+                Text("\(clips.count)개를 골랐습니다").font(.system(size:14,weight:.semibold))
+                Text(Self.note(clips,pasting:model.prefs.paste && model.access)).font(.system(size:12)).foregroundStyle(Color.muted)
+                    .fixedSize(horizontal:false,vertical:true)
+            }.padding([.horizontal,.top],16)
+            ScrollView {
+                VStack(alignment:.leading,spacing:10) {
+                    ForEach(Array(clips.enumerated()),id:\.element.id) { index,clip in
+                        HStack(alignment:.firstTextBaseline,spacing:10) {
+                            Text("\(index+1)").font(.system(size:11,weight:.semibold)).monospacedDigit().foregroundStyle(Color.white)
+                                .frame(minWidth:18,minHeight:18).background(Circle().fill(Color.accentColor))
+                            Text(Search.line(clip.title,Query(""),length:160)).font(.system(size:13)).lineLimit(2)
+                        }.accessibilityElement(children:.combine)
+                    }
+                }.frame(maxWidth:.infinity,alignment:.leading).padding(16)
+            }.frame(maxHeight:.infinity)
+            Divider()
+            HStack(spacing:8) {
+                Spacer(minLength:0)
+                Button("선택 취소") { model.unmark() }.focusable(false)
+                if clips.allSatisfy(\.isWords) { Button("하나로 합치기") { model.merge() }.focusable(false) }
+            }.padding(.horizontal,16).frame(height:46)
         }
-        if clip.copies > 1 { parts.append("\(clip.copies)번 복사") }
-        return parts.joined(separator:" · ")
+    }
+    static func note(_ clips: [Clip], pasting: Bool) -> String {
+        switch PastePlan.make(clips) {
+        case .text: return "↩를 누르면 고른 순서대로 줄을 바꿔 가며 한 번에 " + (pasting ? "붙여넣습니다." : "복사합니다.")
+        case .files(let paths): return "↩를 누르면 파일 \(paths.count)개를 한 번에 " + (pasting ? "붙여넣습니다." : "복사합니다.")
+        case .series: return pasting ? "종류가 섞여 있어, ↩를 누르면 고른 순서대로 하나씩 이어서 붙여넣습니다." : "종류가 섞여 있어 한 번에 복사하지 못합니다. 바로 붙여넣기를 허용하면 하나씩 이어서 붙여넣습니다."
+        default: return ""
+        }
     }
 }
 
@@ -243,8 +347,15 @@ struct RootView: View {
                 Image(systemName:"magnifyingglass").font(.system(size:16)).foregroundStyle(Color.muted)
                 LiveField(text:Binding(get:{ model.text },set:model.search),prompt:"기록 검색 · 초성도 됩니다",label:"기록 검색",size:18,
                           focused:true,editable:live,command:{ model.key(Int($0.keyCode),$0.modifierFlags) })
+                if model.prefs.paused {
+                    Label("기록 멈춤",systemImage:"pause.fill").font(.system(size:11,weight:.medium)).foregroundStyle(Color.orange)
+                        .padding(.horizontal,8).frame(height:22).background(Capsule().fill(Color.orange.opacity(0.14))).fixedSize()
+                        .help("메뉴 막대 아이콘을 우클릭해 다시 켭니다")
+                }
                 if !model.text.isEmpty {
-                    Text("\(model.shown.count)개").font(.system(size:12)).foregroundStyle(Color.muted).fixedSize()
+                    Text("\(model.shown.count)개").font(.system(size:12)).monospacedDigit().foregroundStyle(Color.muted).fixedSize()
+                    Button { model.search("") } label: { Image(systemName:"xmark.circle.fill").font(.system(size:14)).frame(width:20,height:24).contentShape(Rectangle()) }
+                        .buttonStyle(.plain).focusable(false).foregroundStyle(Color.muted).help("검색 지우기 esc").accessibilityLabel("검색 지우기")
                 }
             }.padding(.horizontal,16).frame(height:52).disabled(model.draft != nil)
             HStack(spacing:4) {
@@ -269,6 +380,7 @@ struct RootView: View {
                     list.frame(width:370).disabled(model.draft != nil).opacity(model.draft == nil ? 1 : 0.45)
                     Divider()
                     if let draft = model.draft { DraftEditor(model:model,draft:draft,live:live).frame(maxWidth:.infinity) }
+                    else if model.marked.count > 1 { Several(model:model,clips:model.subjects).frame(maxWidth:.infinity) }
                     else if let clip = model.current { Preview(model:model,clip:clip).frame(maxWidth:.infinity) } else { Spacer() }
                 }.frame(maxHeight:.infinity)
             }
@@ -290,14 +402,14 @@ struct RootView: View {
                                 ForEach(Array(model.actions(model.targets(clip)).enumerated()),id:\.offset) { index,group in
                                     if index > 0 { Divider() }
                                     ForEach(group,id:\.title) { action in
-                                        if action.more.isEmpty { Button(action.title) { model.aim(clip); action.run() } }
+                                        if action.more.isEmpty { Button(action.title) { model.aim(clip); action.run() }.badge(action.key.isEmpty ? nil : Text(action.key)) }
                                         else { Menu(action.title) { ForEach(action.more,id:\.title) { part in Button(part.title) { model.aim(clip); part.run() } } } }
                                     }
                                 }
                             }
                             .onTapGesture(count:2) { model.paste([clip]) }
                             .simultaneousGesture(TapGesture().onEnded {
-                                if NSEvent.modifierFlags.contains(.command) { model.toggle(clip) } else { model.selected = clip.id }
+                                if NSEvent.modifierFlags.contains(.command) { model.toggle(clip) } else { model.choose(clip) }
                             })
                     }
                 }.padding(8)
@@ -317,21 +429,25 @@ struct RootView: View {
         }.frame(maxWidth:.infinity,maxHeight:.infinity)
     }
     private var footer: some View {
-        HStack(spacing:14) {
+        let pasting = model.prefs.paste && model.access, asking = model.prefs.paste && !model.access && model.message.isEmpty
+        return HStack(spacing:12) {
             if model.draft != nil { hint("⌘↩","저장"); hint("esc","취소") }
             else if !model.message.isEmpty { Text(model.message).foregroundStyle(Color.primary) }
             else if model.marked.count > 1 {
-                hint("↩","\(model.marked.count)개 붙여넣기"); hint("⌥↩","하나씩 붙여넣기"); hint("esc","선택 취소")
+                hint("↩","\(model.marked.count)개 " + (pasting ? "붙여넣기" : "복사")); hint("⌥↩","하나씩 붙여넣기"); hint("⌘J","합치기"); hint("esc","선택 취소")
             } else {
-                hint("↩",model.prefs.paste && model.access ? "붙여넣기" : "복사"); hint("⇧↩","서식 없이"); hint("⇧↑↓","여러 개"); hint("⌘P","고정"); hint("⌘E","고치기"); hint("⌘⌫","지우기"); hint("Tab","종류"); hint("⌘K","더 보기")
+                hint("↩",pasting ? "붙여넣기" : "복사"); hint("⇧↩","서식 없이"); hint("⇧↑↓","여러 개"); hint("⌘P","고정")
+                // The request for permission needs the room.
+                if !asking { hint("⌘E","고치기"); hint("⌘⌫","지우기"); hint("Tab","종류") }
             }
             Spacer(minLength:0)
-            if model.prefs.paste && !model.access && model.message.isEmpty {
-                Button("바로 붙여넣기 허용") { model.close(); ControlPermission.request() }.buttonStyle(.link).focusable(false)
+            if asking { Button("바로 붙여넣기 허용") { model.close(); ControlPermission.request() }.buttonStyle(.link).focusable(false) }
+            if model.draft == nil && model.message.isEmpty && model.current != nil {
+                Button { model.openMenu() } label: { hint("⌘K","더 보기").contentShape(Rectangle()) }.buttonStyle(.plain).focusable(false)
             }
-        }.font(.system(size:12)).lineLimit(1).padding(.horizontal,16).frame(height:36)
+        }.font(.system(size:12)).lineLimit(1).padding(.horizontal,14).frame(height:36)
     }
     private func hint(_ key: String, _ name: String) -> some View {
-        HStack(spacing:5) { Text(key).foregroundStyle(Color.primary); Text(name).foregroundStyle(Color.muted) }.fixedSize()
+        HStack(spacing:5) { Keycap(key:key); Text(name).foregroundStyle(Color.muted) }.fixedSize()
     }
 }

@@ -46,6 +46,25 @@ struct Clip: Codable, Identifiable, Equatable {
     var isWords: Bool { kind == .text || kind == .link }
     var fileNames: [String] { files.map { ($0 as NSString).lastPathComponent } }
     var title: String { name ?? content }
+    /// One short line, for a menu.
+    func brief(_ length: Int = 40) -> String {
+        let line = Search.line(title,Query(""),length:length+1)
+        return line.count > length ? line.prefix(length) + "…" : line
+    }
+    /// How much there is of it, as the preview says it.
+    var size: String {
+        switch kind {
+        case .text, .link:
+            if let swatch = Swatch(text) { return swatch.name }
+            let lines = text.utf8.reduce(1) { $1 == 10 ? $0+1 : $0 }
+            return "\(text.count.formatted())자" + (lines > 1 ? " · \(lines.formatted())줄" : "")
+        case .image:
+            let weight = Int64(bytes).formatted(.byteCount(style:.file))
+            guard let width, let height else { return weight }
+            return "\(width) × \(height) · \(weight)"
+        case .file: return "파일 \(files.count)개"
+        }
+    }
     var content: String {
         switch kind {
         case .text, .link: return text

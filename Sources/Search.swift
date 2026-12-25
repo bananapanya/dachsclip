@@ -91,6 +91,24 @@ enum Hangul {
         }
         return found ? out : nil
     }
+    /// A text typed with the wrong input source on, as it was meant. Hangul goes back to the keys that typed it.
+    /// Where there is none, Latin letters become Hangul, word by word, and a word that makes no syllables stays.
+    static func swapped(_ text: String) -> String {
+        let text = text.precomposedStringWithCanonicalMapping
+        func letter(_ c: UInt16) -> Bool { isSyllable(c) || isConsonant(c) || isVowel(c) }
+        let hangul = text.utf16.contains(where:letter)
+        var out = "", run = ""
+        func close() {
+            if !run.isEmpty { out += (hangul ? toKeys(run) : fromKeys(run)) ?? run }
+            run = ""
+        }
+        for c in text {
+            let part = c.utf16.count == 1 && (hangul ? letter(c.utf16.first!) : c.isASCII && c.isLetter)
+            if part { run.append(c) } else { close(); out.append(c) }
+        }
+        close()
+        return out
+    }
 }
 
 /// One word of a search.
