@@ -7,6 +7,7 @@ struct SettingsView: View {
     @LocalState private var login = LoginItem.on
     @LocalState private var loginNote = LoginItem.note
     @LocalState private var clearing = false
+    @LocalState private var keyRefusal = ""
 
     private func app(_ bundle: String) -> (String,NSImage?) {
         guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier:bundle) else { return (bundle,nil) }
@@ -18,8 +19,15 @@ struct SettingsView: View {
     var body: some View {
         Form {
             Section("열기") {
-                Picker("단축키",selection:$model.prefs.key) { ForEach(OpenKey.allCases) { Text($0.rawValue).tag($0) } }
-                if model.keyTaken { note("다른 앱이 \(model.prefs.key.rawValue)를 쓰고 있습니다. 다른 키를 고르세요.") }
+                LabeledContent("단축키") {
+                    HStack(spacing:8) {
+                        KeyField(key:$model.prefs.key,refused:{ keyRefusal = $0 },waits:{ keyRefusal = ""; model.choosingKey($0) })
+                            .frame(width:130,height:24)
+                        Button("기본값") { keyRefusal = ""; model.prefs.key = .standard }.disabled(model.prefs.key == .standard)
+                    }
+                }
+                note(!keyRefusal.isEmpty ? keyRefusal : !model.keyNote.isEmpty ? model.keyNote
+                     : "눌러서 원하는 키로 바꿉니다. ⌫로 끄고 esc로 취소합니다. 기본값은 \(Shortcut.standard.label)입니다.")
                 Toggle("로그인 시 자동 실행",isOn:Binding(get:{ login },set:{ loginNote = LoginItem.set($0); login = LoginItem.on }))
                 if !loginNote.isEmpty { note(loginNote) }
             }

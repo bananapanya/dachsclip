@@ -29,9 +29,9 @@ enum Paster {
             DispatchQueue.main.asyncAfter(deadline:.now()+0.025) { press(tries:tries-1,done) }
             return
         }
-        let source = CGEventSource(stateID:.combinedSessionState)
+        let source = CGEventSource(stateID:.combinedSessionState), key = Keyboard.code(typing:"v") ?? kVK_ANSI_V
         for down in [true,false] {
-            let event = CGEvent(keyboardEventSource:source,virtualKey:CGKeyCode(kVK_ANSI_V),keyDown:down)
+            let event = CGEvent(keyboardEventSource:source,virtualKey:CGKeyCode(key),keyDown:down)
             event?.flags = .maskCommand
             event?.post(tap:.cgSessionEventTap)
         }

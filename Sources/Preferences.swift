@@ -1,22 +1,8 @@
 import AppKit
-import Carbon.HIToolbox
 import ServiceManagement
 
-enum OpenKey: String, Codable, CaseIterable, Identifiable {
-    case controlOption = "⌃⌥V", shiftCommand = "⇧⌘V", controlCommand = "⌃⌘V", off = "끔"
-    var id: String { rawValue }
-    var flags: Int {
-        switch self {
-        case .controlOption: return controlKey | optionKey
-        case .shiftCommand: return shiftKey | cmdKey
-        case .controlCommand: return controlKey | cmdKey
-        case .off: return 0
-        }
-    }
-}
-
 struct Preferences: Codable, Equatable {
-    var key = OpenKey.controlOption
+    var key = Shortcut.standard
     var days = 30
     var megabytes = 1024
     var paste = true
@@ -28,7 +14,8 @@ struct Preferences: Codable, Equatable {
     /// Passwords are copied from these. The list can be changed.
     static let secrets = ["com.1password.1password","com.agilebits.onepassword7","com.bitwarden.desktop","org.keepassxc.keepassxc",
                           "com.apple.Passwords","com.apple.keychainaccess","com.dashlane.dashlanephonefinal","com.lastpass.LastPass",
-                          "in.sinew.Enpass-Desktop","com.strongbox.mac.strongbox"]
+                          "in.sinew.Enpass-Desktop","com.strongbox.mac.strongbox","me.proton.pass.electron","com.nordsec.nordpass",
+                          "com.callpod.keepermac.lite","com.outercorner.Secrets"]
     init() {}
     /// Field by field, so that one unknown value does not reset the rest.
     init(from decoder: Decoder) throws {
@@ -51,32 +38,6 @@ struct Preferences: Codable, Equatable {
     }
     func save(_ store: UserDefaults) { store.set(try? JSONEncoder().encode(self),forKey:"preferences") }
     var keeping: Keeping { Keeping(days:days,megabytes:megabytes) }
-}
-
-final class Hotkey {
-    private static let signature: OSType = 0x44434C50
-    private var handler: EventHandlerRef?
-    private var ref: EventHotKeyRef?
-    var pressed: () -> Void = {}
-    init() {
-        var kind = EventTypeSpec(eventClass:OSType(kEventClassKeyboard),eventKind:UInt32(kEventHotKeyPressed))
-        InstallEventHandler(GetApplicationEventTarget(),{ _,event,pointer in
-            guard let event, let pointer else { return OSStatus(eventNotHandledErr) }
-            var id = EventHotKeyID()
-            guard GetEventParameter(event,EventParamName(kEventParamDirectObject),EventParamType(typeEventHotKeyID),nil,
-                                    MemoryLayout<EventHotKeyID>.size,nil,&id) == noErr, id.signature == Hotkey.signature else { return OSStatus(eventNotHandledErr) }
-            Unmanaged<Hotkey>.fromOpaque(pointer).takeUnretainedValue().pressed()
-            return noErr
-        },1,&kind,Unmanaged.passUnretained(self).toOpaque(),&handler)
-    }
-    /// False when another app holds the key.
-    func install(_ key: OpenKey) -> Bool {
-        if let ref { UnregisterEventHotKey(ref) }
-        ref = nil
-        guard key != .off else { return true }
-        return RegisterEventHotKey(UInt32(kVK_ANSI_V),UInt32(key.flags),EventHotKeyID(signature:Self.signature,id:1),
-                                   GetApplicationEventTarget(),0,&ref) == noErr
-    }
 }
 
 enum LoginItem {

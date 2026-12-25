@@ -1,7 +1,6 @@
 import AppKit
 import Carbon.HIToolbox
 import SwiftUI
-import Vision
 
 enum Scope: Hashable, CaseIterable {
     case all, pinned, kind(Kind)
@@ -36,7 +35,8 @@ final class ClipModel: ObservableObject {
     @Published var access = false
     /// While this is set the list waits and the keys belong to the text.
     @Published var draft: Draft?
-    @Published var keyTaken = false
+    /// Why the key that opens the list may not work.
+    @Published var keyNote = ""
     @Published var prefs: Preferences { didSet { if prefs != oldValue { prefs.save(store); changed(oldValue) } } }
 
     let history: History
@@ -44,8 +44,11 @@ final class ClipModel: ObservableObject {
     private let store: UserDefaults
     private(set) var query = Query("")
     private var undoable = [Captured]()
-    /// The first image makes macOS compile the text model for this app. At background priority that took over a minute.
-    private let vision = DispatchQueue(label:"dachsclip.words",qos:.utility)
+    let reader = WordReader()
+    /// Images whose words are being read.
+    private var reading = Set<UUID>()
+    /// True while the list is closed. Nobody sees it then, so it is not kept up to date.
+    private var asleep = false
 
     var close: () -> Void = {}
     var openSettings: () -> Void = {}
@@ -62,6 +65,8 @@ final class ClipModel: ObservableObject {
     var wrote: (Int?) -> Void = { _ in }
     var changed: (Preferences) -> Void = { _ in }
     var queueChanged: (Int) -> Void = { _ in }
+    /// Told while a new key is being chosen, so that the old one does not open the list instead.
+    var choosingKey: (Bool) -> Void = { _ in }
 
     init(history: History, board: NSPasteboard, store: UserDefaults) {
         self.history = history
@@ -83,6 +88,8 @@ final class ClipModel: ObservableObject {
     // MARK: - List
 
     func show() {
+        asleep = false
+        history.warm()
         if draft != nil { refresh(); return }
         text = ""
         query = Query("")
@@ -92,7 +99,16 @@ final class ClipModel: ObservableObject {
         history.prune(prefs.keeping)
         refresh(reset:true)
     }
-    func hidden() { undoable = [] }
+    func hidden() {
+        undoable = []
+        asleep = true
+    }
+    /// Lets go of what only an open list needs: small pictures and the search's copy of every text.
+    func rest() {
+        guard asleep else { return }
+        Pictures.shared.rest()
+        history.rest()
+    }
     func search(_ value: String) {
         guard value != text else { return }
         text = value
@@ -101,6 +117,8 @@ final class ClipModel: ObservableObject {
         refresh(reset:true)
     }
     func refresh(reset: Bool = false) {
+        // Opening the list refreshes it. Until then a search left in the field would run again for every copy.
+        guard !asleep else { return }
         let place = shown.firstIndex { $0.id == selected } ?? 0
         shown = history.find(query,where:scope.allows)
         marked.removeAll { id in !history.clips.contains { $0.id == id } }
@@ -120,6 +138,12 @@ final class ClipModel: ObservableObject {
         }
         selected = shown[next].id
     }
+    /// Moves without going around, for Page Up, Page Down and the two ends.
+    func move(to index: Int) {
+        guard !shown.isEmpty else { return }
+        selected = shown[min(shown.count-1,max(0,index))].id
+    }
+    func move(by rows: Int) { move(to:(shown.firstIndex { $0.id == selected } ?? 0)+rows) }
     func toggle(_ clip: Clip) {
         if let index = marked.firstIndex(of:clip.id) { marked.remove(at:index) }
         else {
@@ -135,28 +159,22 @@ final class ClipModel: ObservableObject {
         let clip = history.add(captured)
         history.prune(prefs.keeping)
         refresh()
-        if clip.kind == .image, clip.scanned != true, prefs.readImages, let data = captured.payload.first?.values.first { read(clip.id,data) }
+        if clip.kind == .image, clip.scanned != true, prefs.readImages { read(clip.id) }
     }
-    /// Images whose words were not read before the app quit.
+    /// Images whose words were not read yet: the app quit first, or reading was turned off.
     func readMissing() {
         guard prefs.readImages else { return }
-        for clip in history.clips where clip.kind == .image && clip.scanned != true {
-            if let data = history.payload(clip)?.first?.values.first { read(clip.id,data) }
-        }
+        for clip in history.clips where clip.kind == .image && clip.scanned != true { read(clip.id) }
     }
-    /// Finds the words in an image on this Mac, so that the search covers screenshots.
-    private func read(_ id: UUID, _ data: Data) {
-        vision.async { [weak self] in
-            let request = VNRecognizeTextRequest()
-            request.recognitionLanguages = ["ko-KR","en-US"]
-            request.recognitionLevel = .accurate
-            do { try VNImageRequestHandler(data:data).perform([request]) }
-            catch { NSLog("DachsClip could not read the words in an image: %@",String(describing:error)); return }
-            let words = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator:"\n")
-            DispatchQueue.main.async {
-                self?.history.update(id) { $0.text = words; $0.scanned = true }
-                self?.refresh()
-            }
+    /// The image is taken from the history only when its turn comes, so a long line of images does not wait in memory.
+    private func read(_ id: UUID) {
+        guard reading.insert(id).inserted else { return }
+        reader.read({ [history] in history.payload(id)?.first?.values.first }) { [weak self] words in
+            guard let self else { return }
+            self.reading.remove(id)
+            guard let words else { return }
+            self.history.update(id) { $0.text = words; $0.scanned = true }
+            self.refresh()
         }
     }
 
@@ -246,7 +264,7 @@ final class ClipModel: ObservableObject {
         close()
         if prefs.paste && access { press {} }
         if left > 0 {
-            let how = prefs.key == .off ? "메뉴 막대에서 다음 항목을 붙여넣으세요" : "\(prefs.key.rawValue)로 다음 항목"
+            let how = prefs.key.isOff ? "메뉴 막대에서 다음 항목을 붙여넣으세요" : "\(prefs.key.label)로 다음 항목"
             toast((prefs.paste && access ? "" : "⌘V로 붙여넣으세요 · ") + "\(left)개 남음 · \(how)")
         } else { toast(prefs.paste && access ? "모두 붙여넣었습니다" : "마지막 항목입니다 · ⌘V로 붙여넣으세요") }
     }
@@ -402,10 +420,12 @@ final class ClipModel: ObservableObject {
 
     // MARK: - Keys
 
+    /// The rows that fit in the list.
+    private static let page = 8
     private static let digits = [kVK_ANSI_1,kVK_ANSI_2,kVK_ANSI_3,kVK_ANSI_4,kVK_ANSI_5,kVK_ANSI_6,kVK_ANSI_7,kVK_ANSI_8,kVK_ANSI_9]
     /// True when the key was used. `editing` means that part of the search text is selected, so ⌘C belongs to it.
     func key(_ code: Int, _ flags: NSEvent.ModifierFlags, composing: Bool = false, editing: Bool = false, repeated: Bool = false) -> Bool {
-        let command = flags.contains(.command), shift = flags.contains(.shift), option = flags.contains(.option)
+        let command = flags.contains(.command), shift = flags.contains(.shift), option = flags.contains(.option), control = flags.contains(.control)
         // An open Korean syllable belongs to the input method until it passes the key on.
         if composing && !command { return false }
         if draft != nil {
@@ -435,6 +455,10 @@ final class ClipModel: ObservableObject {
             case kVK_ANSI_O: if !repeated { openClips(inFinder:shift) }
             case kVK_ANSI_S: if !repeated { saveImage() }
             case kVK_ANSI_T: if !repeated { pasteWords() }
+            case kVK_UpArrow: move(to:0)
+            case kVK_DownArrow: move(to:shown.count-1)
+            // The search already has the keys. Taken so that the habit does not end in a beep.
+            case kVK_ANSI_F: focus()
             default: return false
             }
             return true
@@ -442,6 +466,11 @@ final class ClipModel: ObservableObject {
         switch code {
         case kVK_UpArrow: step(-1,marking:shift)
         case kVK_DownArrow: step(1,marking:shift)
+        // As in Spotlight and most launchers.
+        case kVK_ANSI_P where control: step(-1)
+        case kVK_ANSI_N where control: step(1)
+        case kVK_PageUp: move(by:-Self.page)
+        case kVK_PageDown: move(by:Self.page)
         case kVK_Return, kVK_ANSI_KeypadEnter:
             guard !repeated else { return true }
             if option { startQueue() } else { paste(plain:shift) }

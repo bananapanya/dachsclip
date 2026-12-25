@@ -21,12 +21,14 @@ enum When {
     }
 }
 
-/// App icons and small pictures, read once and kept while memory allows.
+/// App icons and small pictures, read once. Pictures are kept up to a size in memory and dropped when the list has been closed for a while.
 final class Pictures: ObservableObject {
     static let shared = Pictures()
     private let icons = NSCache<NSString,NSImage>(), images = NSCache<NSString,NSImage>()
     private let queue = DispatchQueue(label:"dachsclip.pictures",qos:.userInitiated)
-    init() { images.countLimit = 60 }
+    /// Counted in bytes. A count would let sixty large previews take 190 MB.
+    init() { images.totalCostLimit = 48 << 20 }
+    func rest() { images.removeAllObjects() }
     func icon(_ bundle: String?) -> NSImage? {
         guard let bundle else { return nil }
         if let known = icons.object(forKey:bundle as NSString) { return known }
@@ -39,13 +41,14 @@ final class Pictures: ObservableObject {
         let name = "\(clip.id)-\(side)" as NSString
         if let known = images.object(forKey:name) { done(known); return }
         queue.async { [images] in
-            var made: NSImage?
+            var made: NSImage?, cost = 0
             if let data = history.payload(clip)?.first?.values.first, let source = CGImageSourceCreateWithData(data as CFData,nil),
                let small = CGImageSourceCreateThumbnailAtIndex(source,0,[kCGImageSourceCreateThumbnailFromImageAlways:true,
                     kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:side] as CFDictionary) {
                 made = NSImage(cgImage:small,size:.zero)
+                cost = small.bytesPerRow*small.height
             }
-            if let made { images.setObject(made,forKey:name) }
+            if let made { images.setObject(made,forKey:name,cost:cost) }
             DispatchQueue.main.async { done(made) }
         }
     }
@@ -149,7 +152,7 @@ struct Preview: View {
                 case .text, .link:
                     ScrollView {
                         if let swatch = Swatch(clip.text) { SwatchView(swatch:swatch,radius:8).frame(height:120).padding([.horizontal,.top],16) }
-                        Marked(text:String(clip.text.prefix(4000)) + (clip.text.count > 4000 ? "\n…" : ""),query:model.query)
+                        Marked(text:Self.start(clip.text),query:model.query)
                             .font(.system(size:13)).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading).padding(16)
                     }
                 case .image:
@@ -168,6 +171,11 @@ struct Preview: View {
                 Spacer(minLength:0)
             }.font(.system(size:11)).foregroundStyle(Color.muted).padding(.horizontal,16).frame(height:34)
         }.id(clip.id)
+    }
+    /// The first part of a long text, without counting all of it.
+    static func start(_ text: String, _ length: Int = 4000) -> String {
+        let part = text.prefix(length+1)
+        return part.count > length ? String(part.dropLast()) + "\n…" : text
     }
     private func file(_ path: String) -> some View {
         let here = FileManager.default.fileExists(atPath:path)

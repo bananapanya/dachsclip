@@ -193,6 +193,30 @@ enum Checks {
         check(demo.history.find(Query("ㄱㅎㅇ")).count == 1 && demo.history.find(Query("매출")).first?.kind == .image,"text and words in an image")
         check(demo.history.find(Query("safari.app")).first?.kind == .file && demo.history.find(Query("터미널")).count == 1,"file and app names")
         check(demo.history.find(Query("rlghlr")).count == 1,"falls back to the other input source")
+        check(demo.history.indexed == demo.history.clips.count,"a search reads every clip once")
+        demo.history.rest()
+        check(demo.history.indexed == 0 && demo.history.find(Query("ㄱㅎㅇ")).count == 1,"the search works again after it let go")
+        demo.history.rest()
+        demo.history.warm()
+        check(wait { demo.history.indexed == demo.history.clips.count },"opening the list gets the search ready")
+        let edited = demo.history.clips[0].id
+        demo.history.update(edited) { $0.name = "바뀐 이름" }
+        check(demo.history.find(Query("바뀐 이름")).first?.id == edited,"a changed clip is read again")
+        demo.show()
+        demo.search("ㄱㅎㅇ")
+        demo.hidden()
+        let before = demo.shown
+        demo.take(Demo.text("기획안 하나 더","a","a",minutes:0))
+        check(demo.shown == before && demo.history.clips.count == before.count+8,"a closed list is left alone")
+        demo.rest()
+        check(demo.history.indexed == 0,"a closed list lets go of the search")
+        demo.show()
+        check(demo.shown.first?.text == "기획안 하나 더" && demo.text.isEmpty,"opening the list brings it up to date")
+        demo.rest()
+        check(wait { demo.history.indexed == demo.history.clips.count },"an open list keeps the search")
+        demo.board.releaseGlobally()
+        let long = String(repeating:"가",count:5000)
+        check(Preview.start(long).count == 4002 && Preview.start(long).hasSuffix("\n…") && Preview.start("짧은 글") == "짧은 글","a long text is shown from its start")
         let calendar = Calendar.current, noon = calendar.date(from:DateComponents(year:2026,month:12,day:25,hour:12))!
         check(When.text(noon-30,now:noon) == "방금" && When.text(noon-300,now:noon) == "5분 전" && When.text(noon-7200,now:noon) == "2시간 전"
               && When.text(noon-day,now:noon) == "어제" && When.text(noon-10*day,now:noon) == "12월 15일" && When.text(noon-400*day,now:noon) == "2025년 11월 20일","times")
@@ -278,6 +302,12 @@ enum Checks {
         closed = 0
         check(m.key(kVK_Escape,[]) && m.marked.isEmpty && m.key(kVK_Escape,[]) && m.text.isEmpty && closed == 0 && m.key(kVK_Escape,[]) && closed == 1,"esc goes back one step at a time")
         check(m.key(kVK_ANSI_Comma,.command) && settings == 1,"⌘,")
+        m.show()
+        let last = m.shown.count-1
+        check(m.key(kVK_ANSI_N,.control) && m.selected == m.shown[1].id && m.key(kVK_ANSI_P,.control) && m.selected == m.shown[0].id,"⌃N and ⌃P")
+        check(m.key(kVK_DownArrow,.command) && m.selected == m.shown[last].id && m.key(kVK_PageDown,[]) && m.selected == m.shown[last].id,"⌘↓ goes to the end and stops there")
+        check(m.key(kVK_PageUp,[]) && m.selected == m.shown[max(0,last-8)].id && m.key(kVK_UpArrow,.command) && m.selected == m.shown[0].id,"Page Up and ⌘↑")
+        check(m.key(kVK_ANSI_F,.command) && !m.key(kVK_ANSI_N,[]) && !m.key(kVK_ANSI_P,[]),"⌘F is taken and letters are typed")
         m.board.releaseGlobally()
 
         var prefs = Preferences()
@@ -286,6 +316,43 @@ enum Checks {
         check(try! JSONDecoder().decode(Preferences.self,from:data) == prefs,"settings")
         let odd = try! JSONDecoder().decode(Preferences.self,from:Data(#"{"days":7,"key":"new key"}"#.utf8))
         check(odd == prefs,"one unknown setting leaves the others")
+
+        func saved(_ json: String) -> Shortcut { try! JSONDecoder().decode(Preferences.self,from:Data(json.utf8)).key }
+        check(Preferences().key == .standard && Shortcut.standard == Shortcut(code:kVK_ANSI_V,[.shift,.command]) && Shortcut.standard.label.hasPrefix("⇧⌘"),"⇧⌘V opens the list")
+        check(saved(#"{"key":"⌃⌥V"}"#) == Shortcut(code:kVK_ANSI_V,[.control,.option]) && saved(#"{"key":"⌃⌘V"}"#) == Shortcut(code:kVK_ANSI_V,[.control,.command])
+              && saved(#"{"key":"⇧⌘V"}"#) == .standard && saved(#"{"key":"끔"}"#).isOff,"a key chosen in an earlier version is kept")
+        var own = Preferences()
+        own.key = Shortcut(code:kVK_Space,[.control,.option,.shift,.command])
+        check(try! JSONDecoder().decode(Preferences.self,from:JSONEncoder().encode(own)) == own && own.key.label == "⌃⌥⇧⌘Space","any key can be saved")
+        own.key = .off
+        check(try! JSONDecoder().decode(Preferences.self,from:JSONEncoder().encode(own)).key.isOff && Shortcut.off.label == "끔" && !Shortcut.off.system,"no key")
+        check(saved(#"{"key":{"code":9,"flags":-1}}"#) == Shortcut(code:kVK_ANSI_V,[.control,.option,.shift,.command]),"only the four held keys count")
+        check(Shortcut(code:kVK_ANSI_V,[]).refusal != nil && Shortcut(code:kVK_ANSI_V,.shift).refusal != nil && Shortcut(code:kVK_ANSI_V,[.option,.shift]).refusal != nil
+              && Shortcut(code:kVK_ANSI_C,.command).refusal != nil,"keys that type or belong to apps are refused")
+        check(Shortcut.standard.refusal == nil && Shortcut(code:kVK_ANSI_V,[.control,.option]).refusal == nil && Shortcut(code:kVK_ANSI_C,[.option,.command]).refusal == nil
+              && Shortcut(code:kVK_F5,[]).refusal == nil && Shortcut(code:kVK_F5,[]).label == "F5" && Shortcut.off.refusal == nil,"keys that may open the list")
+        check(Keyboard.code(typing:"v") != nil && Keyboard.letter(Keyboard.code(typing:"v") ?? -1,command:true)?.lowercased() == "v","the key that pastes on this keyboard")
+        let hotkey = Hotkey(), rare = Shortcut(code:kVK_F19,[.control,.option,.shift,.command])
+        check(hotkey.install(rare) && hotkey.install(.off) && hotkey.install(rare) && hotkey.install(.off),"a key is taken and given back")
+        let button = KeyButton(title:"",target:nil,action:nil)
+        var waited = [Bool](), chosen = [Shortcut](), refused = 0
+        button.waits = { waited.append($0) }
+        button.chosen = { chosen.append($0) }
+        button.refused = { _ in refused += 1 }
+        button.key = .standard
+        func press(_ code: Int, _ flags: NSEvent.ModifierFlags) -> Bool {
+            button.performKeyEquivalent(with:NSEvent.keyEvent(with:.keyDown,location:.zero,modifierFlags:flags,timestamp:0,windowNumber:0,context:nil,
+                                                              characters:"",charactersIgnoringModifiers:"",isARepeat:false,keyCode:UInt16(code))!)
+        }
+        check(button.title == Shortcut.standard.label && !press(kVK_ANSI_B,[.control,.option]) && chosen.isEmpty,"keys pass by until the button is pressed")
+        button.toggle()
+        check(button.waiting && waited == [true] && button.title == "키를 누르세요","the button waits for a key")
+        check(press(kVK_ANSI_V,.command) && refused == 1 && button.waiting && chosen.isEmpty,"a refused key keeps it waiting")
+        check(press(kVK_ANSI_B,[.control,.option]) && !button.waiting && waited == [true,false] && chosen == [Shortcut(code:kVK_ANSI_B,[.control,.option])],"the next key is taken")
+        button.toggle()
+        check(press(kVK_Escape,[]) && !button.waiting && chosen.count == 1,"esc leaves the key as it was")
+        button.toggle()
+        check(press(kVK_Delete,[]) && chosen.last == .off,"⌫ turns the key off")
         check(ControlPermission(26).name == "손쉬운 사용" && ControlPermission(27,2).name == "기기 제어 및 데이터 접근" && ControlPermission(27,3).perApp,"permission names")
     }
 
@@ -473,6 +540,7 @@ enum Checks {
 
     private static func words() {
         let m = Demo.model([])
+        m.reader.patience = 1
         let data = Demo.picture(1200,600,words:"초성 검색 시험\nInvoice 2048")
         var clip = Clip(kind:.image)
         clip.digest = "ocr"
@@ -482,6 +550,16 @@ enum Checks {
         print("words read in \(Int(Date().timeIntervalSince(start)*1000)) ms")
         let read = m.shown.first?.text ?? ""
         check(m.history.find(Query("invoice")).count == 1 && m.history.find(Query("ㅊㅅ ㄱㅅ")).count == 1,"image found by its words, read as: \(read)")
+        check(m.reader.running,"a helper read them")
+        check(wait { !m.reader.running },"the helper quits when nothing is left to read")
+        var blank = Clip(kind:.image)
+        blank.digest = "not an image"
+        m.take(Captured(clip:blank,payload:[[NSPasteboard.PasteboardType.png.rawValue:Data("not an image".utf8)]]))
+        var second = Clip(kind:.image)
+        second.digest = "ocr 2"
+        m.take(Captured(clip:second,payload:[[NSPasteboard.PasteboardType.png.rawValue:Demo.picture(900,400,words:"둘째 그림 Receipt")]]))
+        check(wait(60) { m.history.clips.first { $0.digest == "ocr 2" }?.scanned == true } && m.history.find(Query("receipt")).count == 1
+              && m.history.clips.first { $0.digest == "not an image" }?.scanned != true,"what cannot be read does not stop the next image")
         m.board.releaseGlobally()
     }
 

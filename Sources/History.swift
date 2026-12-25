@@ -7,14 +7,20 @@ struct Keeping: Equatable {
     var megabytes = 1024
 }
 
-/// The clips in memory, newest first, in step with the files. Used from the main thread. Files are written in order on `disk`.
+/// The clips in memory, newest first, in step with the files. Used from the main thread, except where noted. Files are written in order on `disk`.
 final class History {
     private(set) var clips = [Clip]()
     private(set) var damaged = 0
     private let vault: Vault?
     private let disk = DispatchQueue(label:"dachsclip.disk",qos:.utility)
+    private let index = DispatchQueue(label:"dachsclip.index",qos:.userInitiated)
+    /// Guards what other threads read: `words`, `awake` and `loose`.
     private let lock = NSLock()
+    /// Each clip as the search reads it. Twice the size of the text itself, so it is kept only while the list is in use.
     private var words = [UUID:[[UInt16]]]()
+    private var awake = false
+    /// Counts the changes to clips, so that `warm` does not keep what it read from an older one.
+    private var changes = 0
     /// Payloads when there is no vault to keep them in.
     private var loose = [UUID:Payload]()
     /// The last write that failed, for example on a full disk.
@@ -25,11 +31,40 @@ final class History {
         self.vault = vault
         guard let vault else { return }
         (clips,damaged) = vault.load()
-        let loaded = clips
-        disk.async { [weak self] in
-            for clip in loaded { _ = self?.fields(clip) }
+    }
+
+    /// Gets the search ready while the list opens, oldest first. A search that starts meanwhile works its way from the newest.
+    func warm() {
+        lock.lock()
+        let started = awake, seen = changes
+        awake = true
+        lock.unlock()
+        guard !started else { return }
+        let all = clips
+        index.async { [weak self] in
+            for clip in all.reversed() {
+                guard let self else { return }
+                self.lock.lock()
+                // These clips are as they were when the list opened. Once one has changed, the search reads the rest itself.
+                let current = self.awake && self.changes == seen, wanted = self.words[clip.id] == nil
+                self.lock.unlock()
+                guard current else { return }
+                guard wanted else { continue }
+                let made = Search.fields(clip)
+                self.lock.lock()
+                if self.awake && self.changes == seen { self.words[clip.id] = made }
+                self.lock.unlock()
+            }
         }
     }
+    /// Lets go of what only the search needs. It is made again when the list opens.
+    func rest() {
+        lock.lock()
+        awake = false
+        words.removeAll()
+        lock.unlock()
+    }
+    var indexed: Int { lock.lock(); defer { lock.unlock() }; return words.count }
 
     func fields(_ clip: Clip) -> [[UInt16]] {
         lock.lock()
@@ -41,11 +76,11 @@ final class History {
         lock.unlock()
         return made
     }
-    private func forget(_ id: UUID) { lock.lock(); words[id] = nil; lock.unlock() }
+    private func forget(_ id: UUID) { lock.lock(); words[id] = nil; changes += 1; lock.unlock() }
 
     private func write(_ clip: Clip, _ payload: Payload? = nil) {
         guard let vault else {
-            if let payload { loose[clip.id] = payload }
+            if let payload { lock.lock(); loose[clip.id] = payload; lock.unlock() }
             return
         }
         disk.async { [weak self] in
@@ -54,10 +89,11 @@ final class History {
         }
     }
     /// Waits for earlier writes, so a clip that was just taken can be pasted at once.
-    func payload(_ clip: Clip) -> Payload? {
-        if clip.kind == .file { return [] }
-        guard let vault else { return loose[clip.id] }
-        return disk.sync { try? vault.payload(clip.id) }
+    func payload(_ clip: Clip) -> Payload? { clip.kind == .file ? [] : payload(clip.id) }
+    /// From any thread.
+    func payload(_ id: UUID) -> Payload? {
+        guard let vault else { lock.lock(); defer { lock.unlock() }; return loose[id] }
+        return disk.sync { try? vault.payload(id) }
     }
     func settle() { disk.sync { } }
 
@@ -131,7 +167,10 @@ final class History {
     private func drop(_ ids: Set<UUID>) {
         guard !ids.isEmpty else { return }
         clips.removeAll { ids.contains($0.id) }
-        for id in ids { forget(id); loose[id] = nil }
+        lock.lock()
+        for id in ids { words[id] = nil; loose[id] = nil }
+        changes += 1
+        lock.unlock()
         guard let vault else { return }
         disk.async { ids.forEach(vault.remove) }
     }

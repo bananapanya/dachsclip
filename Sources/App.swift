@@ -50,8 +50,15 @@ final class DachsClip: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenu
     private var monitor: Any?
     private var toastPanel: NSPanel?
     private var timers = [Timer]()
+    private var rest: DispatchWorkItem?
+    private var pressure: DispatchSourceMemoryPressure?
+    /// A closed list keeps its pictures and its search this long, for when it is opened again right away.
+    private static let grace = 90.0
 
     static func main() {
+        // Writing to a helper that has quit must fail, not end the app.
+        signal(SIGPIPE,SIG_IGN)
+        if CommandLine.arguments.contains(WordReader.flag) { WordReader.serve() }
         let app = NSApplication.shared, delegate = DachsClip()
         app.setActivationPolicy(.accessory)
         app.mainMenu = editingMenu()
@@ -114,6 +121,10 @@ final class DachsClip: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenu
         }
         model.changed = { [weak self] old in self?.apply(old) }
         model.queueChanged = { [weak self] _ in DispatchQueue.main.async { self?.markItem() } }
+        model.choosingKey = { [weak self] choosing in
+            guard let self else { return }
+            if choosing { _ = self.hotkey.install(.off) } else { self.installKey() }
+        }
         hotkey.pressed = { [weak self] in self?.open() }
         monitor = NSEvent.addLocalMonitorForEvents(matching:.keyDown) { [weak self] event in
             guard let self, self.panel.isVisible, event.window === self.panel else { return event }
@@ -123,7 +134,7 @@ final class DachsClip: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenu
         }
         makeItem()
         model.access = ControlPermission.granted
-        model.keyTaken = !hotkey.install(model.prefs.key)
+        installKey()
         if model.prefs.pauseEnded() { model.prefs.resume() }
         if !model.prefs.paused { watcher.start() }
         checkBoard()
@@ -144,6 +155,11 @@ final class DachsClip: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenu
         let resume = Timer.scheduledTimer(withTimeInterval:15,repeats:true) { [weak self] _ in self?.resumeIfDue() }
         resume.tolerance = 5
         timers = [permission,prune,resume]
+        // When the Mac runs short of memory, a closed list gives up at once what it would have kept for a while.
+        let pressure = DispatchSource.makeMemoryPressureSource(eventMask:[.warning,.critical],queue:.main)
+        pressure.setEventHandler { [weak self] in self?.model.rest() }
+        pressure.resume()
+        self.pressure = pressure
         if !store.bool(forKey:"launched") {
             store.set(true,forKey:"launched")
             if trial == nil { open() }
@@ -162,10 +178,18 @@ final class DachsClip: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenu
     }
     private func apply(_ old: Preferences) {
         let now = model.prefs
-        if now.key != old.key { model.keyTaken = !hotkey.install(now.key) }
+        if now.key != old.key { installKey() }
+        if now.readImages && !old.readImages { model.readMissing() }
         if now.paused != old.paused { if now.paused { watcher.stop() } else { watcher.start() } }
         if now.keeping != old.keeping, model.history.prune(now.keeping) > 0 { model.refresh() }
         markItem()
+    }
+
+    private func installKey() {
+        let key = model.prefs.key
+        let note = !hotkey.install(key) ? "\(key.label)를 쓸 수 없습니다. 다른 앱이 쓰고 있을 수 있습니다. 다른 키를 고르세요."
+            : key.system ? "macOS가 \(key.label)를 쓰고 있습니다. 시스템 설정의 키보드 단축키에서 끄거나 다른 키를 고르세요." : ""
+        if model.keyNote != note { model.keyNote = note }
     }
 
     // MARK: - Windows
@@ -175,6 +199,8 @@ final class DachsClip: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenu
         if panel.isVisible { hide() } else { show() }
     }
     private func show() {
+        rest?.cancel()
+        rest = nil
         model.access = ControlPermission.granted
         model.show()
         panel.place()
@@ -204,6 +230,9 @@ final class DachsClip: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenu
         guard panel.isVisible else { return }
         panel.orderOut(nil)
         model.hidden()
+        let later = DispatchWorkItem { [weak self] in self?.model.rest() }
+        rest = later
+        DispatchQueue.main.asyncAfter(deadline:.now()+Self.grace,execute:later)
     }
     func windowDidResignKey(_ notification: Notification) {
         if notification.object as? NSWindow === panel { hide() }
@@ -262,7 +291,7 @@ final class DachsClip: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenu
         button.appearsDisabled = paused
         button.imagePosition = .imageLeading
         button.title = left > 0 ? " \(left)" : ""
-        button.toolTip = "DachsClip" + (paused ? " · 기록 멈춤" + (model.prefs.pausedUntil.map { "(\($0.formatted(date:.omitted,time:.shortened))까지)" } ?? "") : "") + (model.prefs.key == .off ? "" : " · \(model.prefs.key.rawValue)") + " · 우클릭으로 메뉴 열기"
+        button.toolTip = "DachsClip" + (paused ? " · 기록 멈춤" + (model.prefs.pausedUntil.map { "(\($0.formatted(date:.omitted,time:.shortened))까지)" } ?? "") : "") + (model.prefs.key.isOff ? "" : " · \(model.prefs.key.label)") + " · 우클릭으로 메뉴 열기"
     }
     @objc private func pressItem(_ sender: NSStatusBarButton) {
         let event = NSApp.currentEvent

@@ -61,6 +61,7 @@ struct LiveField: NSViewRepresentable {
 
     final class Coordinator: NSObject, NSTextFieldDelegate {
         var parent: LiveField
+        var enabled = true
         init(_ parent: LiveField) { self.parent = parent }
         func controlTextDidChange(_ note: Notification) {
             if let field = note.object as? NSTextField { parent.text = field.stringValue }
@@ -96,7 +97,11 @@ struct LiveField: NSViewRepresentable {
     func updateNSView(_ field: FindField, context: Context) {
         context.coordinator.parent = self
         field.command = command
+        // The search is switched off while a clip is written. Asking for the keys before it is back on would be refused.
+        let back = !context.coordinator.enabled && context.environment.isEnabled && focused && editable
+        context.coordinator.enabled = context.environment.isEnabled
         field.isEnabled = context.environment.isEnabled
+        if back { DispatchQueue.main.async { if field.currentEditor() == nil { field.window?.makeFirstResponder(field) } } }
         // Typing keeps both in step, so a difference means the text was cleared or shortened elsewhere.
         if field.stringValue != text {
             field.editor.abandonComposition()
