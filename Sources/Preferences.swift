@@ -25,6 +25,8 @@ struct Preferences: Codable, Equatable {
     /// Nil while paused means until it is turned on again.
     var pausedUntil: Date?
     var excluded = Preferences.secrets
+    /// Off until someone turns it on. Nothing is fetched unasked.
+    var autoUpdate = false
     /// Passwords are copied from these. The list can be changed.
     static let secrets = ["com.1password.1password","com.agilebits.onepassword7","com.bitwarden.desktop","org.keepassxc.keepassxc",
                           "com.apple.Passwords","com.apple.keychainaccess","com.dashlane.dashlanephonefinal","com.lastpass.LastPass",
@@ -44,6 +46,7 @@ struct Preferences: Codable, Equatable {
         paused = value(.paused,paused)
         pausedUntil = try? box.decodeIfPresent(Date.self,forKey:.pausedUntil)
         excluded = value(.excluded,excluded)
+        autoUpdate = value(.autoUpdate,autoUpdate)
     }
     mutating func pause(until end: Date? = nil) { (paused,pausedUntil) = (true,end) }
     mutating func resume() { (paused,pausedUntil) = (false,nil) }

@@ -26,6 +26,9 @@ final class History {
     /// The last write that failed, for example on a full disk.
     var failed: (Error) -> Void = { _ in }
 
+    /// False when the history is gone once the app quits.
+    var saved: Bool { vault != nil }
+
     /// Without a vault nothing is written, and the history lasts until the app quits.
     init(vault: Vault?) {
         self.vault = vault

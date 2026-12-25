@@ -204,7 +204,7 @@ struct Preview: View {
             }.frame(maxHeight:.infinity)
             Divider()
             // Two to a row. Each name is as wide as the longest in its column, and the values share the rest.
-            let facts = Self.facts(clip)
+            let facts = Self.facts(clip,size:model.size(clip))
             Grid(alignment:.leading,horizontalSpacing:8,verticalSpacing:5) {
                 ForEach(Array(stride(from:0,to:facts.count,by:2)),id:\.self) { first in
                     GridRow {
@@ -252,10 +252,10 @@ struct Preview: View {
     }
     static let source = "복사한 곳"
     /// What is known about a clip, as names and values. The first copy is told only when it was used again later.
-    static func facts(_ clip: Clip, now: Date = Date()) -> [(String,String)] {
+    static func facts(_ clip: Clip, size: String? = nil, now: Date = Date()) -> [(String,String)] {
         var all = [(String,String)]()
         if let app = clip.app { all.append((source,app)) }
-        all.append(("크기",clip.size))
+        all.append(("크기",size ?? clip.size))
         all.append(("마지막 사용",When.text(clip.used,now:now)))
         if clip.used.timeIntervalSince(clip.created) >= 60 { all.append(("처음 복사",When.text(clip.created,now:now))) }
         if clip.copies > 1 { all.append(("복사 횟수","\(clip.copies)번")) }
@@ -332,6 +332,22 @@ struct DraftEditor: View {
     }
 }
 
+/// At the right end of the top bar while a newer version is known, as in every Dachs app.
+struct UpdateBadge: View {
+    @ObservedObject var updater: ClipUpdater
+    var action: () -> Void
+    var body: some View {
+        if let text = updater.badge, let version = updater.pendingVersion {
+            Button(action:action) {
+                Label(text,systemImage:"arrow.down.circle").font(.system(size:11.5,weight:.semibold)).foregroundStyle(Color.white)
+                    .padding(.horizontal,9).frame(height:22).background(Color.accentColor,in:Capsule()).fixedSize()
+            }
+            .buttonStyle(.plain).focusable(false)
+            .help("DachsClip \(version) · 눌러서 업데이트 화면 열기").accessibilityLabel(text)
+        }
+    }
+}
+
 struct RootView: View {
     static let size = CGSize(width:780,height:520)
     @ObservedObject var model: ClipModel
@@ -352,6 +368,7 @@ struct RootView: View {
                     Button { model.search("") } label: { Image(systemName:"xmark.circle.fill").font(.system(size:14)).frame(width:20,height:24).contentShape(Rectangle()) }
                         .buttonStyle(.plain).focusable(false).foregroundStyle(Color.muted).help("검색 지우기 esc").accessibilityLabel("검색 지우기")
                 }
+                UpdateBadge(updater:model.updater) { model.close(); model.openUpdates() }
             }.padding(.horizontal,16).frame(height:52).disabled(model.draft != nil)
             HStack(spacing:4) {
                 ForEach(Scope.allCases,id:\.self) { scope in
@@ -369,7 +386,15 @@ struct RootView: View {
                     .buttonStyle(.plain).focusable(false).foregroundStyle(Color.muted).help("설정 ⌘,").accessibilityLabel("설정")
             }.padding(.horizontal,12).padding(.bottom,8).disabled(model.draft != nil)
             Divider()
-            if let warning = model.warning { banner(warning) }
+            if let warning = model.warning {
+                banner(warning,"exclamationmark.triangle",.orange) {
+                    Button { model.dismiss() } label: { Image(systemName:"xmark").font(.system(size:11,weight:.medium)).frame(width:22,height:22).contentShape(Rectangle()) }
+                        .buttonStyle(.plain).focusable(false).foregroundStyle(Color.muted).help("닫기").accessibilityLabel("경고 닫기")
+                }
+            }
+            if !model.queue.isEmpty {
+                banner("하나씩 붙여넣는 중 · \(model.queue.count)개 남음","list.number",.accentColor) { Button("그만두기") { model.endQueue() }.controlSize(.small).focusable(false) }
+            }
             if model.shown.isEmpty && model.draft == nil { empty } else {
                 HStack(spacing:0) {
                     list.frame(width:370).disabled(model.draft != nil).opacity(model.draft == nil ? 1 : 0.45)
@@ -411,9 +436,11 @@ struct RootView: View {
             }.onChange(of:model.selected) { if let id = model.selected { reader.scrollTo(id) } }
         }
     }
-    private func banner(_ text: String) -> some View {
-        Label(text,systemImage:"exclamationmark.triangle").font(.system(size:12)).lineLimit(2)
-            .frame(maxWidth:.infinity,alignment:.leading).padding(.horizontal,16).padding(.vertical,8).background(Color.orange.opacity(0.14))
+    private func banner(_ text: String, _ symbol: String, _ color: Color, @ViewBuilder _ end: () -> some View) -> some View {
+        HStack(spacing:10) {
+            Label(text,systemImage:symbol).font(.system(size:12)).lineLimit(2).frame(maxWidth:.infinity,alignment:.leading)
+            end()
+        }.padding(.leading,16).padding(.trailing,12).padding(.vertical,7).background(color.opacity(0.14))
     }
     private var empty: some View {
         VStack(spacing:6) {

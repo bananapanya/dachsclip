@@ -39,6 +39,7 @@ final class ClipModel: ObservableObject {
     @Published var keyNote = ""
     @Published var prefs: Preferences { didSet { if prefs != oldValue { prefs.save(store); changed(oldValue) } } }
 
+    let updater = ClipUpdater()
     let history: History
     let board: NSPasteboard
     private let store: UserDefaults
@@ -52,9 +53,16 @@ final class ClipModel: ObservableObject {
     /// What is shown of each clip for this search. Finding the place in a very long text takes a while,
     /// and the list is drawn again with every key, so each is worked out once and kept until the list changes.
     private var drawn = (title:[UUID:String](),content:[UUID:String](),start:[UUID:String]())
+    /// How large each clip is, by its content. Counting the letters of a very long text takes a tenth of a second.
+    private var sizes = [String:String]()
+    /// A clip of the queue is on the pasteboard and ⌘V is still to come.
+    private var pressing = false
+    /// The warning that was closed by hand.
+    private(set) var dismissed: String?
 
     var close: () -> Void = {}
     var openSettings: () -> Void = {}
+    var openUpdates: () -> Void = {}
     /// Gives the keys back to the search once a draft is done.
     var focus: () -> Void = {}
     var openMenu: () -> Void = {}
@@ -77,11 +85,22 @@ final class ClipModel: ObservableObject {
         self.store = store
         prefs = Preferences.load(store)
         history.failed = { [weak self] in self?.warning = "기록을 저장하지 못했습니다 · " + $0.localizedDescription }
-        if history.damaged > 0 { warning = "읽지 못한 기록 \(history.damaged)개가 있습니다" }
+        // Told once and not at every start, unless there are more of them.
+        if history.damaged > store.integer(forKey:Self.damaged) { warning = "읽지 못한 기록 \(history.damaged)개가 있습니다" }
+        else { store.set(history.damaged,forKey:Self.damaged) }
         history.prune(prefs.keeping)
         refresh(reset:true)
     }
 
+    private static let damaged = "damagedSeen"
+    func dismiss() {
+        dismissed = warning
+        warning = nil
+        store.set(history.damaged,forKey:Self.damaged)
+    }
+
+    /// Nothing is lost when the app quits now: no text half written, no queue, and a history that is on disk.
+    var restartsQuietly: Bool { draft == nil && queue.isEmpty && history.saved }
     var current: Clip? { shown.first { $0.id == selected } }
     /// What ↩ acts on.
     var subjects: [Clip] {
@@ -106,6 +125,7 @@ final class ClipModel: ObservableObject {
         undoable = []
         asleep = true
         drawn = ([:],[:],[:])
+        sizes = [:]
     }
     /// Lets go of what only an open list needs: small pictures and the search's copy of every text.
     func rest() {
@@ -144,6 +164,12 @@ final class ClipModel: ObservableObject {
         if let known = drawn.start[clip.id] { return known }
         let made = Search.excerpt(clip.text,query,units:units(clip,clip.text))
         drawn.start[clip.id] = made
+        return made
+    }
+    func size(_ clip: Clip) -> String {
+        if let known = sizes[clip.digest] { return known }
+        let made = clip.size
+        sizes[clip.digest] = made
         return made
     }
     func step(_ delta: Int, marking: Bool = false) {
@@ -217,7 +243,8 @@ final class ClipModel: ObservableObject {
     @discardableResult
     private func put(_ clip: Clip, plain: Bool) -> Bool {
         // Words in an image are there for the search. Without formatting an image is still an image.
-        guard let payload = history.payload(clip), let change = Board.write(clip,payload,plain:plain && clip.kind != .image,to:board) else {
+        // The words of a text are at hand even when its file cannot be read.
+        guard let payload = history.payload(clip) ?? (clip.isWords ? [] : nil), let change = Board.write(clip,payload,plain:plain && clip.kind != .image,to:board) else {
             fail(clip)
             return false
         }
@@ -294,7 +321,8 @@ final class ClipModel: ObservableObject {
         pasteNext()
     }
     func pasteNext() {
-        guard let id = queue.first else { return }
+        // With ⇧⌘ still held the last clip is not pasted yet. The next one would take its place and go in twice.
+        guard !pressing, let id = queue.first else { return }
         queue.removeFirst()
         guard let clip = history.clips.first(where:{ $0.id == id }) else { pasteNext(); return }
         guard put(clip,plain:false) else { return }
@@ -302,7 +330,10 @@ final class ClipModel: ObservableObject {
         refresh()
         let left = queue.count
         close()
-        if prefs.paste && access { press {} }
+        if prefs.paste && access {
+            pressing = true
+            press { [weak self] in self?.pressing = false }
+        }
         if left > 0 {
             let how = prefs.key.isOff ? "메뉴 막대에서 다음 항목을 붙여넣으세요" : "\(prefs.key.label)로 다음 항목"
             toast((prefs.paste && access ? "" : "⌘V로 붙여넣으세요 · ") + "\(left)개 남음 · \(how)")

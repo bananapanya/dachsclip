@@ -4,6 +4,8 @@ import SwiftUI
 struct SettingsView: View {
     static let size = CGSize(width:500,height:620)
     @ObservedObject var model: ClipModel
+    /// Opened to see an update, which is the last section.
+    var updates = false
     @LocalState private var login = LoginItem.on
     @LocalState private var loginNote = LoginItem.note
     @LocalState private var clearing = false
@@ -17,6 +19,17 @@ struct SettingsView: View {
     private var installed: [String] { model.prefs.excluded.filter { NSWorkspace.shared.urlForApplication(withBundleIdentifier:$0) != nil } }
 
     var body: some View {
+        ScrollViewReader { reader in
+            form.onAppear { if updates { DispatchQueue.main.async { reader.scrollTo(UpdateSection.end,anchor:.bottom) } } }
+        }
+        .frame(width:Self.size.width,height:Self.size.height)
+        .alert("고정하지 않은 기록을 모두 지울까요?",isPresented:$clearing) {
+            Button("지우기",role:.destructive) { model.clear() }
+            Button("취소",role:.cancel) {}
+        } message: { Text("되돌리지 못합니다.") }
+        .onReceive(NotificationCenter.default.publisher(for:NSApplication.didBecomeActiveNotification)) { _ in login = LoginItem.on; loginNote = LoginItem.note }
+    }
+    private var form: some View {
         Form {
             Section("열기") {
                 LabeledContent("단축키") {
@@ -70,17 +83,10 @@ struct SettingsView: View {
                 Button("앱 추가…",action:choose)
                 note("1Password, Bitwarden 같은 암호 앱은 설치하면 바로 제외합니다. 암호라고 표시된 복사도 남기지 않습니다.")
             }
-        }
-        .formStyle(.grouped).frame(width:Self.size.width,height:Self.size.height)
-        .alert("고정하지 않은 기록을 모두 지울까요?",isPresented:$clearing) {
-            Button("지우기",role:.destructive) { model.clear() }
-            Button("취소",role:.cancel) {}
-        } message: { Text("되돌리지 못합니다.") }
-        .onReceive(NotificationCenter.default.publisher(for:NSApplication.didBecomeActiveNotification)) { _ in login = LoginItem.on; loginNote = LoginItem.note }
+            UpdateSection(updater:model.updater,automatic:$model.prefs.autoUpdate)
+        }.formStyle(.grouped)
     }
-    private func note(_ text: String) -> some View {
-        Text(text).font(.system(size:11)).foregroundStyle(Color.muted).fixedSize(horizontal:false,vertical:true)
-    }
+    private func note(_ text: String) -> some View { SettingsNote(text:text) }
     private func choose() {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.application]
@@ -89,5 +95,35 @@ struct SettingsView: View {
         panel.prompt = "추가"
         guard panel.runModal() == .OK else { return }
         for bundle in panel.urls.compactMap({ Bundle(url:$0)?.bundleIdentifier }) where !model.prefs.excluded.contains(bundle) { model.prefs.excluded.append(bundle) }
+    }
+}
+
+struct SettingsNote: View {
+    let text: String
+    var body: some View { Text(text).font(.system(size:11)).foregroundStyle(Color.muted).fixedSize(horizontal:false,vertical:true) }
+}
+
+struct UpdateSection: View {
+    static let end = "updates"
+    @ObservedObject var updater: ClipUpdater
+    @Binding var automatic: Bool
+    var body: some View {
+        Section("업데이트") {
+            Toggle("업데이트 자동 확인",isOn:$automatic).disabled(updater.blocked != nil)
+            SettingsNote(text:"하루 한 번 GitHub에서 확인합니다. 새 버전은 Mac을 5분 넘게 쓰지 않을 때 설치하고 DachsClip을 다시 엽니다. 복사한 기록은 보내지 않습니다.")
+            HStack {
+                Button("지금 확인") { updater.check() }.disabled(updater.checking || updater.staged || updater.installing)
+                if let version = updater.available {
+                    Button("\(version) 설치 후 재시작",action:updater.update).disabled(updater.checking || updater.blocked != nil)
+                }
+                if updater.staged {
+                    Button("설치 후 재시작",action:updater.update).disabled(updater.installing)
+                    Button("취소",action:updater.cancel).disabled(updater.installing)
+                }
+            }
+            if let reason = updater.blocked { SettingsNote(text:reason) }
+            if let failure = updater.lastFailure { Text(failure).lineLimit(3).foregroundStyle(Color.orange) }
+            Text("현재 버전 " + UpdatePackage.current + (updater.summary.isEmpty ? "" : " · " + updater.summary)).lineLimit(3).foregroundStyle(Color.muted).id(Self.end)
+        }
     }
 }

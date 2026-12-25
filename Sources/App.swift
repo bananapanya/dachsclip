@@ -1,5 +1,6 @@
 import AppKit
 import Carbon.HIToolbox
+import Combine
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -31,7 +32,19 @@ final class ClipPanel: NSPanel {
     }
     func focusSearch() {
         func find(_ view: NSView) -> FindField? { view as? FindField ?? view.subviews.lazy.compactMap(find).first }
-        if let contentView, let field = find(contentView), field.currentEditor() == nil { makeFirstResponder(field) }
+        guard let contentView, let field = find(contentView), field.currentEditor() == nil else { return }
+        makeFirstResponder(field)
+        // A field that gets the keys selects all it holds, and the next letter would replace the search.
+        if let editor = field.currentEditor() { editor.selectedRange = NSRange(location:(editor.string as NSString).length,length:0) }
+    }
+    /// Part of a text is selected, in the search or in the preview, and ⌘C means that part.
+    var selecting: Bool {
+        if let editor = firstResponder as? NSTextView { return editor.selectedRange().length > 0 }
+        return (firstResponder as? NSView)?.accessibilitySelectedText()?.isEmpty == false
+    }
+    /// A click in the preview takes the keys from the search. Typing gives them back.
+    func typing(_ flags: NSEvent.ModifierFlags) {
+        if flags.isDisjoint(with:[.command,.control]), !(firstResponder is NSTextView) { focusSearch() }
     }
 }
 
@@ -52,6 +65,9 @@ final class DachsClip: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenu
     private var timers = [Timer]()
     private var rest: DispatchWorkItem?
     private var pressure: DispatchSourceMemoryPressure?
+    private var updates: AnyCancellable?
+    private var updateDot: UpdateDot?
+    private var idle: Timer?
     /// A closed list keeps its pictures and its search this long, for when it is opened again right away.
     private static let grace = 90.0
 
@@ -86,6 +102,7 @@ final class DachsClip: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenu
         if let out = Self.argument("--render-demo") { Demo.render(URL(fileURLWithPath:out,isDirectory:true)); return }
         // A trial run has its own folder, key, settings and pasteboard, and never touches the real ones.
         let trial = Self.argument("--trial")
+        if trial == nil, !makeRoom() { NSApp.terminate(nil); return }
         let id = VaultKey.service + (trial == nil ? "" : ".trial")
         let store = trial == nil ? UserDefaults.standard : UserDefaults(suiteName:id) ?? .standard
         let board = trial.map { NSPasteboard(name:NSPasteboard.Name("dachsclip.trial." + ($0 as NSString).lastPathComponent)) } ?? .general
@@ -110,6 +127,7 @@ final class DachsClip: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenu
         model.close = { [weak self] in self?.hide() }
         model.toast = { [weak self] in self?.toast($0) }
         model.openSettings = { [weak self] in self?.showSettings() }
+        model.openUpdates = { [weak self] in self?.showSettings(updates:true) }
         model.focus = { [weak self] in DispatchQueue.main.async { self?.panel.focusSearch() } }
         model.openMenu = { [weak self] in DispatchQueue.main.async { self?.popMenu() } }
         model.open = { $0.forEach { NSWorkspace.shared.open($0) } }
@@ -129,8 +147,10 @@ final class DachsClip: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenu
         monitor = NSEvent.addLocalMonitorForEvents(matching:.keyDown) { [weak self] event in
             guard let self, self.panel.isVisible, event.window === self.panel else { return event }
             let editor = self.panel.firstResponder as? NSTextView
-            return self.model.key(Int(event.keyCode),event.modifierFlags,composing:editor?.hasMarkedText() == true,
-                                  editing:(editor?.selectedRange().length ?? 0) > 0,repeated:event.isARepeat) ? nil : event
+            let used = self.model.key(Keyboard.place(Int(event.keyCode),event.modifierFlags),event.modifierFlags,composing:editor?.hasMarkedText() == true,
+                                      editing:self.panel.selecting,repeated:event.isARepeat)
+            if !used, self.model.draft == nil { self.panel.typing(event.modifierFlags) }
+            return used ? nil : event
         }
         NSApp.appearance = model.prefs.look.appearance
         makeItem()
@@ -161,20 +181,53 @@ final class DachsClip: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenu
         pressure.setEventHandler { [weak self] in self?.model.rest() }
         pressure.resume()
         self.pressure = pressure
-        if !store.bool(forKey:"launched") {
-            store.set(true,forKey:"launched")
-            if trial == nil { open() }
+        if let problem = UserDefaults.standard.string(forKey:"lastUpdateError") {
+            // Shown apart from the status, which the first automatic check replaces.
+            model.updater.lastFailure = "지난 업데이트 실패 · " + problem
+            UserDefaults.standard.removeObject(forKey:"lastUpdateError")
         }
+        updates = model.updater.$available.combineLatest(model.updater.$staged).receive(on:RunLoop.main).sink { [weak self] available,staged in
+            self?.markUpdate(available != nil || staged)
+            self?.waitForIdle(staged)
+        }
+        model.updater.probe()
+        model.updater.schedule(model.prefs.autoUpdate)
+        let first = !store.bool(forKey:"launched")
+        store.set(true,forKey:"launched")
+        // After an update the app comes back the way it was: in the menu bar, with no window in the way.
+        if CommandLine.arguments.contains(UpdatePackage.relaunchFlag) { toast("DachsClip \(UpdatePackage.current) 업데이트 완료") }
+        else if first && trial == nil { open() }
+    }
+    /// Two copies would record everything twice and write over each other's files.
+    private func makeRoom() -> Bool {
+        let others = NSRunningApplication.runningApplications(withBundleIdentifier:VaultKey.service).filter { $0 != .current && !$0.isTerminated }
+        guard let other = others.first else { return true }
+        let alert = NSAlert()
+        alert.messageText = "DachsClip이 이미 실행 중입니다"
+        alert.informativeText = "둘을 함께 켜면 같은 기록을 두 번 남깁니다. 실행 중인 것은 여기에 있습니다.\n" + ((other.bundleURL?.path ?? "") as NSString).abbreviatingWithTildeInPath
+        alert.addButton(withTitle:"그것을 끝내고 열기")
+        alert.addButton(withTitle:"취소")
+        NSApp.activate()
+        guard alert.runModal() == .alertFirstButtonReturn else { return false }
+        others.forEach { $0.terminate() }
+        let end = Date()+10
+        while others.contains(where:{ !$0.isTerminated }), Date() < end { RunLoop.main.run(until:Date()+0.05) }
+        return others.allSatisfy(\.isTerminated)
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { if model != nil { show() }; return true }
-    func applicationWillTerminate(_ notification: Notification) { model?.history.settle() }
+    func applicationWillTerminate(_ notification: Notification) {
+        guard let model else { return }
+        // What was just copied is on disk before the app is gone.
+        model.history.settle()
+        model.updater.installOnQuit()
+    }
 
     /// macOS can ask before each read, or refuse. Then copies would go missing without a word.
     private func checkBoard() {
         guard #available(macOS 15.4,*) else { return }
         let text = "macOS가 클립보드 읽기를 막고 있어 기록하지 못합니다. 시스템 설정의 개인정보 보호 및 보안에서 DachsClip을 허용하세요"
-        if watcher.board.accessBehavior == .alwaysDeny { if model.warning != text { model.warning = text } }
+        if watcher.board.accessBehavior == .alwaysDeny { if model.warning != text, model.dismissed != text { model.warning = text } }
         else if model.warning == text { model.warning = nil }
     }
     private func apply(_ old: Preferences) {
@@ -183,6 +236,7 @@ final class DachsClip: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenu
         if now.look != old.look { NSApp.appearance = now.look.appearance }
         if now.readImages && !old.readImages { model.readMissing() }
         if now.paused != old.paused { if now.paused { watcher.stop() } else { watcher.start() } }
+        if now.autoUpdate != old.autoUpdate { model.updater.schedule(now.autoUpdate) }
         if now.keeping != old.keeping, model.history.prune(now.keeping) > 0 { model.refresh() }
         markItem()
     }
@@ -239,7 +293,7 @@ final class DachsClip: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenu
     func windowDidResignKey(_ notification: Notification) {
         if notification.object as? NSWindow === panel { hide() }
     }
-    private func showSettings() {
+    private func showSettings(updates: Bool = false) {
         if settings == nil {
             let window = NSWindow(contentRect:CGRect(origin:.zero,size:SettingsView.size),styleMask:[.titled,.closable],backing:.buffered,defer:false)
             window.title = "DachsClip 설정"
@@ -247,7 +301,7 @@ final class DachsClip: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenu
             settings = window
         }
         // Made again each time, so that counts and the login item are current.
-        settings?.contentView = NSHostingView(rootView:SettingsView(model:model))
+        settings?.contentView = NSHostingView(rootView:SettingsView(model:model,updates:updates))
         if settings?.isVisible != true { settings?.center() }
         NSApp.activate()
         settings?.makeKeyAndOrderFront(nil)
@@ -308,10 +362,16 @@ final class DachsClip: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenu
     }
     private func makeMenu() -> NSMenu {
         let menu = NSMenu()
+        menu.autoenablesItems = false
         func add(_ title: String, _ action: Selector, _ object: Any? = nil, to target: NSMenu? = nil) {
             let entry = (target ?? menu).addItem(withTitle:title,action:action,keyEquivalent:"")
             entry.target = self
             entry.representedObject = object
+        }
+        if let version = model.updater.pendingVersion {
+            add("새 버전 \(version) 설치 후 재시작",#selector(installUpdate))
+            menu.items.last?.isEnabled = !model.updater.installing
+            menu.addItem(.separator())
         }
         if !model.queue.isEmpty {
             add("다음 항목 붙여넣기 (\(model.queue.count)개 남음)",#selector(nextItem))
@@ -345,6 +405,7 @@ final class DachsClip: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenu
         add("후원하기",#selector(openLink(_:)),ProjectLink.sponsor,to:help)
         menu.addItem(withTitle:"도움말",action:nil,keyEquivalent:"").submenu = help
         add("DachsClip에 관하여",#selector(about))
+        add("업데이트 확인…",#selector(checkUpdates))
         menu.addItem(.separator())
         add("DachsClip 종료",#selector(quit))
         return menu
@@ -374,4 +435,57 @@ final class DachsClip: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenu
     @objc private func openLink(_ sender: NSMenuItem) { if let url = sender.representedObject as? URL { NSWorkspace.shared.open(url) } }
     @objc private func about() { AboutPanel.show() }
     @objc private func quit() { NSApp.terminate(nil) }
+
+    // MARK: - Updates
+
+    @objc private func checkUpdates() {
+        showSettings(updates:true)
+        model.updater.check()
+    }
+    /// The settings show the progress, and the reason when this copy cannot be replaced.
+    @objc private func installUpdate() {
+        showSettings(updates:true)
+        model.updater.update()
+    }
+    private func markUpdate(_ known: Bool) {
+        guard let button = item?.button, known != (updateDot != nil) else { return }
+        if !known { updateDot?.removeFromSuperview(); updateDot = nil; return }
+        let dot = UpdateDot()
+        dot.translatesAutoresizingMaskIntoConstraints = false
+        button.addSubview(dot)
+        NSLayoutConstraint.activate([dot.widthAnchor.constraint(equalToConstant:6),dot.heightAnchor.constraint(equalToConstant:6),
+                                     dot.topAnchor.constraint(equalTo:button.topAnchor,constant:3),dot.trailingAnchor.constraint(equalTo:button.trailingAnchor,constant:-2)])
+        updateDot = dot
+    }
+    /// An update found by the automatic check is put in place when nobody is at the Mac and a restart loses nothing.
+    private func waitForIdle(_ waiting: Bool) {
+        guard waiting != (idle != nil) else { return }
+        idle?.invalidate()
+        idle = nil
+        guard waiting else { return }
+        let timer = Timer(timeInterval:30,repeats:true) { [weak self] _ in
+            guard let self, self.model.updater.waitingForIdle, self.model.restartsQuietly, !self.panel.isVisible, self.settings?.isVisible != true,
+                  Self.idleTime() >= 300 else { return }
+            self.model.updater.install()
+        }
+        timer.tolerance = 10
+        RunLoop.main.add(timer,forMode:.common)
+        idle = timer
+    }
+    private static func idleTime() -> TimeInterval {
+        guard let any = CGEventType(rawValue:~0) else { return 0 }
+        return CGEventSource.secondsSinceLastEventType(.combinedSessionState,eventType:any)
+    }
+}
+
+/// On the menu bar icon while a newer version is known.
+private final class UpdateDot: NSView {
+    override init(frame: NSRect) { super.init(frame:frame); wantsLayer = true }
+    required init?(coder: NSCoder) { nil }
+    override var wantsUpdateLayer: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func updateLayer() {
+        layer?.cornerRadius = 3
+        effectiveAppearance.performAsCurrentDrawingAppearance { layer?.backgroundColor = NSColor.controlAccentColor.cgColor }
+    }
 }

@@ -14,11 +14,13 @@ cp Info.plist "$app/Contents/Info.plist"
 xcrun swift Scripts/MakeIcon.swift Assets/DachsClip.png "$icons"
 iconutil -c icns "$icons" -o "$app/Contents/Resources/DachsClip.icns"
 binaries=()
+jobs=()
 for arch in ${ARCHS:-$(uname -m)}; do
   case "$arch" in arm64|x86_64) ;; *) echo "Unsupported architecture: $arch" >&2; exit 1;; esac
-  xcrun swiftc -parse-as-library -swift-version 5 -target "$arch-apple-macos14.0" -O -whole-module-optimization Sources/*.swift -o "$scratch/$arch"
+  xcrun swiftc -parse-as-library -swift-version 5 -target "$arch-apple-macos14.0" -O -whole-module-optimization Sources/*.swift -o "$scratch/$arch" & jobs+=($!)
   binaries+=("$scratch/$arch")
 done
+for job in "${jobs[@]}"; do wait "$job"; done
 xcrun lipo -create "${binaries[@]}" -output "$app/Contents/MacOS/DachsClip"
 # macOS ties the keychain item and the paste permission to the signature. An ad-hoc one changes with every build,
 # so use a real identity when there is one. SIGN_IDENTITY=- forces ad-hoc.

@@ -205,13 +205,10 @@ enum Board {
             if plain || payload.isEmpty { return write(text:clip.text,to:board) }
             return put(payload,to:board)
         case .image:
-            guard var item = payload.first, let data = item.values.first else { return nil }
+            guard let item = payload.first, let type = item.keys.first else { return nil }
             // Older apps take only TIFF.
-            if item[NSPasteboard.PasteboardType.tiff.rawValue] == nil, (clip.width ?? 0)*(clip.height ?? 0) <= 20_000_000,
-               let tiff = NSBitmapImageRep(data:data)?.representation(using:.tiff,properties:[.compressionMethod:NSBitmapImageRep.TIFFCompression.lzw.rawValue]) {
-                item[NSPasteboard.PasteboardType.tiff.rawValue] = tiff
-            }
-            return put([item],to:board)
+            let old = item[NSPasteboard.PasteboardType.tiff.rawValue] == nil && (clip.width ?? 0)*(clip.height ?? 0) <= 20_000_000
+            return put([item],to:board,late:old ? LateTIFF(NSPasteboard.PasteboardType(type)) : nil)
         }
     }
     static func write(text: String, to board: NSPasteboard) -> Int? {
@@ -224,13 +221,26 @@ enum Board {
         board.clearContents()
         return board.writeObjects(found.map { URL(fileURLWithPath:$0) as NSURL }) ? board.changeCount : nil
     }
-    private static func put(_ payload: Payload, to board: NSPasteboard) -> Int? {
+    private static func put(_ payload: Payload, to board: NSPasteboard, late: LateTIFF? = nil) -> Int? {
         let items = payload.map { kept -> NSPasteboardItem in
             let item = NSPasteboardItem()
             for (type,data) in kept { item.setData(data,forType:NSPasteboard.PasteboardType(type)) }
+            if let late { item.setDataProvider(late,forTypes:[.tiff]) }
             return item
         }
         board.clearContents()
         return board.writeObjects(items) ? board.changeCount : nil
+    }
+}
+
+/// Makes a TIFF of the image next to it once an app asks for one. Few do, and a large screenshot takes a quarter of a second,
+/// which every paste would have to wait for.
+private final class LateTIFF: NSObject, NSPasteboardItemDataProvider {
+    private let from: NSPasteboard.PasteboardType
+    init(_ from: NSPasteboard.PasteboardType) { self.from = from }
+    func pasteboard(_ board: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {
+        guard let data = item.data(forType:from),
+              let tiff = NSBitmapImageRep(data:data)?.representation(using:.tiff,properties:[.compressionMethod:NSBitmapImageRep.TIFFCompression.lzw.rawValue]) else { return }
+        item.setData(tiff,forType:type)
     }
 }

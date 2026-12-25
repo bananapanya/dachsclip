@@ -6,7 +6,7 @@ build="${1:-$PWD/build}"
 bash build.sh "$build"
 app="$build/DachsClip.app/Contents/MacOS/DachsClip"
 jobs=()
-for part in search reading vault history pasting keys typing watching words writing using; do
+for part in search reading vault history pasting keys typing watching words writing using update; do
   "$app" --check "$part" & jobs+=($!)
 done
 failed=0

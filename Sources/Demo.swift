@@ -82,6 +82,12 @@ enum Demo {
         model.saveDraft()
         model.history.add(text("#2A64DB","Safari","com.apple.Safari",minutes:0)); model.show(); save("Color",panel)
         save("Settings",settings)
+        model.show()
+        model.updater.available = "9.9.9"
+        model.warning = "읽지 못한 기록 2개가 있습니다"
+        for clip in model.shown.prefix(3) { model.toggle(clip) }
+        model.startQueue(); model.show(); save("Notices",panel)
+        settings.contentView = NSHostingView(rootView:SettingsView(model:model,updates:true)); save("SettingsUpdate",settings)
         exit(0)
     }
 }

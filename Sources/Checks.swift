@@ -16,7 +16,7 @@ enum Checks {
     }
     private static let parts: [(String,() -> Void)] = [
         ("search",search),("reading",reading),("vault",vault),("history",history),("pasting",pasting),
-        ("keys",keys),("typing",typing),("watching",watching),("words",words),("writing",writing),("using",using),("speed",speed),
+        ("keys",keys),("typing",typing),("watching",watching),("words",words),("writing",writing),("using",using),("update",update),("speed",speed),
     ]
     /// All parts, or only the named one. They share nothing, so `test.sh` runs them side by side.
     static func run(_ name: String?) {
@@ -314,6 +314,24 @@ enum Checks {
         check(notes.last == "모두 붙여넣었습니다","the end of the queue is announced")
         check(m.history.clips.prefix(3).map(\.id) == three.reversed().map(\.id),"each clip of the queue moves to the top as it is pasted")
 
+        // ⇧⌘ held down: the paste waits for the keys, and the open key is pressed again meanwhile.
+        presses = []
+        var late: (() -> Void)?
+        let press = m.press
+        m.press = { done in late = { press(done) } }
+        m.show()
+        let some = Array(m.shown.filter { $0.kind == .text }.prefix(3)), held = some.map(\.text)
+        m.selected = some[0].id; m.toggle(some[1]); m.toggle(some[2])
+        m.startQueue(); m.pasteNext(); m.pasteNext()
+        check(m.queue.count == 2 && m.board.string(forType:.string) == held[0],"a clip of the queue is not replaced before it is pasted")
+        late?(); m.pasteNext(); late?(); m.pasteNext(); late?()
+        check(presses == held && m.queue.isEmpty,"each clip of the queue is pasted once")
+        m.show(); m.step(1,marking:true); m.startQueue(); late?()
+        check(!m.restartsQuietly,"no restart in the middle of a queue")
+        m.endQueue()
+        check(m.queue.isEmpty,"a queue can be ended")
+        m.press = press
+
         m.access = false
         presses = []
         m.show(); m.selected = m.shown.first { $0.kind == .text }!.id; m.paste()
@@ -411,6 +429,9 @@ enum Checks {
         check(press(kVK_Escape,[]) && !button.waiting && chosen.count == 1,"esc leaves the key as it was")
         button.toggle()
         check(press(kVK_Delete,[]) && chosen.last == .off,"⌫ turns the key off")
+        check(Keyboard.place(kVK_ANSI_Q,typing:"a") == kVK_ANSI_A && Keyboard.place(kVK_ANSI_Semicolon,typing:"m") == kVK_ANSI_M && Keyboard.place(kVK_ANSI_Z,typing:";") == -1
+              && Keyboard.place(kVK_ANSI_1,typing:"&") == kVK_ANSI_1 && Keyboard.place(kVK_UpArrow,typing:nil) == kVK_UpArrow
+              && Keyboard.place(kVK_Return,.command) == kVK_Return && Keyboard.place(kVK_ANSI_P,[]) == kVK_ANSI_P,"⌘ keys go by their letter on other keyboards")
         check(ControlPermission(26).name == "손쉬운 사용" && ControlPermission(27,2).name == "기기 제어 및 데이터 접근" && ControlPermission(27,3).perApp,"permission names")
     }
 
@@ -469,6 +490,12 @@ enum Checks {
         check(m.current?.title == "매출 표" && m.current?.kind == .image,"an image with a name")
         let long = m.history.add(Board.capture(String(repeating:"가",count:Draft.limit+1)))
         check(Draft(long).text == nil,"a very long text takes only a name")
+
+        let lost = m.history.add(Demo.text("파일을 잃은 글","a","a",minutes:0))
+        m.history.settle()
+        try? FileManager.default.removeItem(at:folder.appendingPathComponent(lost.id.uuidString + ".data"))
+        m.show(); m.paste()
+        check(m.board.string(forType:.string) == "파일을 잃은 글","a text is pasted even when its file cannot be read")
 
         m.history.settle()
         let kept = vault.load()
@@ -565,6 +592,33 @@ enum Checks {
         m.board.releaseGlobally()
     }
 
+    private static func update() {
+        let updates = ClipUpdater()
+        let idle = updates.badge == nil
+        updates.available = "99.0.0"
+        let found = updates.badge == "새 버전 99.0.0" && updates.pendingVersion == "99.0.0"
+        updates.checking = true
+        check(idle && found && updates.badge == "다운로드 중","the badge follows a known version only")
+        updates.install()
+        check(!updates.installing && !updates.waitingForIdle,"nothing installs before an update is verified")
+        check(UpdatePackage.valid("1.2.3") && UpdatePackage.valid("0.10.0") && !["1.2","1.2.x","1.2.3-beta","1.2.3; rm","","1..3","1234567.0.0"].contains(where:UpdatePackage.valid),"versions are three numbers")
+        func release(_ tag: String, _ file: String, draft: Bool = false, size: Int = 5_000_000) -> UpdatePackage.Release {
+            try! JSONDecoder().decode(UpdatePackage.Release.self,from:Data(#"{"tag_name":"\#(tag)","draft":\#(draft),"prerelease":false,"assets":[{"name":"\#(file)","size":\#(size)}],"more":1}"#.utf8))
+        }
+        func threw(_ release: UpdatePackage.Release) -> Bool { do { _ = try release.newer(than:"1.0.0"); return false } catch { return true } }
+        check((try? release("v1.0.1","DachsClip-1.0.1.dmg").newer(than:"1.0.0")) == "1.0.1" && (try? release("v1.0.10","DachsClip-1.0.10.dmg").newer(than:"1.0.9")) == "1.0.10","a newer release is found")
+        check(!threw(release("v1.0.0","DachsClip-1.0.0.dmg")) && (try! release("v1.0.0","DachsClip-1.0.0.dmg").newer(than:"1.0.0")) == nil
+              && (try! release("v0.9.0","DachsClip-0.9.0.dmg").newer(than:"1.0.0")) == nil,"the same or an older one is not")
+        check(threw(release("v1.0.1","Other-1.0.1.dmg")) && threw(release("1.0.1","DachsClip-1.0.1.dmg")) && threw(release("v1.0.1","DachsClip-1.0.1.dmg",draft:true))
+              && threw(release("v1.0.1","DachsClip-1.0.1.dmg",size:0)),"a release that is not complete is refused")
+        check(ClipUpdater.percent(50,of:200) == 25 && ClipUpdater.percent(300,of:200) == 100 && ClipUpdater.percent(1,of:0) == nil,"how far a download is")
+        check(UpdatePackage.repository == "bananapanya/dachsclip" && UpdatePackage.identity == Bundle.main.bundleIdentifier && UpdatePackage.identity == VaultKey.service,"updates come from this app's own releases")
+        check(!Preferences().autoUpdate,"nothing is fetched unless asked")
+        let m = Demo.model()
+        check(!m.restartsQuietly,"no restart while the history is only in memory")
+        m.board.releaseGlobally()
+    }
+
     private static func typing() {
         let m = Demo.model()
         m.show()
@@ -580,6 +634,27 @@ enum Checks {
         m.search("")
         RunLoop.main.run(until:Date()+0.05)
         check(editor.string.isEmpty && !editor.hasMarkedText(),"clearing drops the open syllable")
+
+        // A click on the text of the preview gives the keys to the view that selects it.
+        m.search("신제품")
+        panel.orderFrontRegardless()
+        RunLoop.main.run(until:Date()+0.4)
+        func reader(_ view: NSView) -> NSView? {
+            !(view is NSTextView) && view.acceptsFirstResponder && view.responds(to:#selector(NSText.copy(_:))) ? view : view.subviews.lazy.compactMap(reader).first
+        }
+        if let text = panel.contentView.flatMap(reader), panel.makeFirstResponder(text) {
+            check(!panel.selecting,"a click alone selects nothing, and ⌘C takes the whole clip")
+            text.setAccessibilitySelectedTextRange(NSRange(location:0,length:3))
+            RunLoop.main.run(until:Date()+0.1)
+            check(panel.selecting,"text selected in the preview is what ⌘C copies")
+            panel.typing(.command)
+            check(panel.firstResponder === text,"⌘ keys stay with the preview")
+        } else { print("this macOS selects text in another way") }
+        panel.typing([])
+        check((panel.firstResponder as? NSTextView)?.delegate is FindField && !panel.selecting && (panel.firstResponder as? NSTextView)?.selectedRange().location == 3,"typing goes on in the search, after what is there")
+        panel.orderOut(nil)
+        m.search("")
+        RunLoop.main.run(until:Date()+0.05)
 
         m.focus = { DispatchQueue.main.async { panel.focusSearch() } }
         m.compose()
@@ -660,6 +735,13 @@ enum Checks {
         }
         let far = h.clips[0], start = Date(), line = Search.line(far.text,Query("기획안"),units:h.fields(far)[0])
         let ms = Date().timeIntervalSince(start)*1000
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("dachsclip-check-\(UUID().uuidString)",isDirectory:true)
+        defer { try? FileManager.default.removeItem(at:folder) }
+        guard let vault = try? Vault(folder:folder,key:SymmetricKey(size:.bits256)) else { check(false,"vault"); return }
+        for clip in h.clips { try? vault.save(clip) }
+        let opening = Date(), loaded = vault.load().clips.count, opened = Date().timeIntervalSince(opening)*1000
+        print("\(loaded) clips read from disk in \(Int(opened)) ms")
+        check(loaded == h.clips.count && opened < 3000,"a large history opens quickly")
         print("a line from the end of \(far.text.count.formatted()) letters in \(Int(ms)) ms")
         check(line.hasPrefix("…") && line.hasSuffix("찾을 기획안") && ms < 120,"a match at the end of a long text is shown quickly")
     }
