@@ -1,0 +1,501 @@
+import AppKit
+import Carbon.HIToolbox
+import CryptoKit
+
+/// Run with `--check`. Uses made-up clips, private pasteboards and a temporary folder. The real clipboard is not read.
+enum Checks {
+    private static var count = 0
+    private static func check(_ value: Bool, _ label: String) {
+        guard value else { print("FAIL: " + label); exit(1) }
+        count += 1
+    }
+    private static func wait(_ seconds: Double = 5, _ done: () -> Bool) -> Bool {
+        let end = Date().addingTimeInterval(seconds)
+        while !done() { if Date() > end { return false }; RunLoop.main.run(until:Date()+0.02) }
+        return true
+    }
+    private static let parts: [(String,() -> Void)] = [
+        ("search",search),("reading",reading),("vault",vault),("history",history),("pasting",pasting),
+        ("keys",keys),("typing",typing),("watching",watching),("words",words),("writing",writing),("using",using),("speed",speed),
+    ]
+    /// All parts, or only the named one. They share nothing, so `test.sh` runs them side by side.
+    static func run(_ name: String?) {
+        let chosen = parts.filter { name == nil || $0.0 == name }
+        guard !chosen.isEmpty else { print("No such part"); exit(2) }
+        chosen.forEach { $0.1() }
+        print("\(name ?? "all"): \(count) checks passed")
+    }
+
+    private static func finds(_ query: String, _ text: String, other: Bool = false) -> Bool {
+        Search.matches(Query(query),[Search.normalize(text)],other:other)
+    }
+    private static func search() {
+        for typed in ["ㄱㅎㅇ","ㄱ","기","깋","기호","기회","기획","기획ㅇ","기획아","기획안","신제품기획안","제품 기획","ㅅㅈㅍ 기획","ㅅ제ㅍ"] {
+            check(finds(typed,"신제품 기획안"),"\(typed) finds 신제품 기획안")
+        }
+        for typed in ["ㄱㅎㅂ","기훅","획기","가획","신제품 회의"] { check(!finds(typed,"신제품 기획안"),"\(typed) does not find 신제품 기획안") }
+        check(finds("갃","각서") && finds("달","닭") && finds("ㄳ","검색"),"finals of two letters")
+        check(!finds("기획안","신제품 기호"),"only the last syllable is open")
+        check(finds("HELLO w","Hello, World") && !finds("hellp","Hello"),"Latin letters")
+        check(finds("기획안","신제품 기획안".decomposedStringWithCanonicalMapping),"decomposed file names")
+        check(Hangul.fromKeys("rlghlrdks") == "기획안" && Hangul.fromKeys("ekfr") == "닭" && Hangul.fromKeys("rkqtdl") == "값이" && Hangul.fromKeys("rkrk") == "가가","keys to Hangul")
+        check(Hangul.fromKeys("hello") == nil,"keys that make no syllables")
+        check(Hangul.toKeys("ㅗ디ㅣㅐ") == "hello" && Hangul.toKeys("값이") == "rkqtdl" && Hangul.toKeys("와") == "dhk","Hangul to keys")
+        check(finds("rlghlr","신제품 기획안",other:true) && !finds("rlghlr","신제품 기획안") && finds("ㅗ디ㅣㅐ","Hello",other:true),"the other input source")
+        let long = String(repeating:"가나다 ",count:3000) + "여기에 숨은 기획안이 있다"
+        check(finds("ㄱㅎㅇ",long),"a match far into the text")
+        let line = Search.line(long,Query("기획안"))
+        check(line.hasPrefix("…") && line.contains("기획안") && line.count <= 181,"the line starts near the match")
+        check(Search.line("  첫 줄\n\n둘째\t줄 ",Query("")) == "첫 줄 둘째 줄","one line")
+        check(Search.marks(Query("ㄱㅎㅇ"),in:"신제품 기획안") == [4..<7] && Search.marks(Query("제품기"),in:"신제품 기획안") == [1..<5],"marks")
+        check(Search.marks(Query("신제 제품"),in:"신제품") == [0..<3],"overlapping marks join")
+        check(Query("  ").isEmpty && finds("",""),"empty search")
+        // A match must start on a whole letter: 0x4100 0x0041 holds the bytes of 0x0041 at an odd place.
+        check(Term("A").find(in:[0x6100,0x0161]) == nil,"no match between two letters")
+    }
+
+    private static func reading() {
+        let board = NSPasteboard.withUniqueName()
+        func read() -> Captured? { if case .found(let c) = Board.read(board) { return c }; return nil }
+        func put(_ values: [NSPasteboard.PasteboardType:Data]) {
+            let item = NSPasteboardItem()
+            for (type,data) in values { item.setData(data,forType:type) }
+            board.clearContents()
+            board.writeObjects([item])
+        }
+        put([.string:Data("안녕".utf8),.rtf:Data("{\\rtf1 hi}".utf8),NSPasteboard.PasteboardType("com.example.private"):Data([1])])
+        let text = read()
+        check(text?.clip.kind == .text && text?.clip.text == "안녕" && text?.payload.first?.count == 2,"text keeps its formatting and nothing else")
+        if let text {
+            let other = NSPasteboard.withUniqueName()
+            Board.write(text.clip,text.payload,plain:false,to:other)
+            check(other.string(forType:.string) == "안녕" && other.data(forType:.rtf) != nil,"written with formatting")
+            Board.write(text.clip,text.payload,plain:true,to:other)
+            check(other.string(forType:.string) == "안녕" && other.data(forType:.rtf) == nil,"written without formatting")
+            other.releaseGlobally()
+        }
+        for type in ["org.nspasteboard.ConcealedType","org.nspasteboard.TransientType"] {
+            put([.string:Data("secret".utf8),NSPasteboard.PasteboardType(type):Data()])
+            check(read() == nil,"\(type) is left out")
+        }
+        put([.string:Data(" \n".utf8)])
+        check(read() == nil,"blank text is left out")
+        put([.string:Data("https://example.com/a?b=1".utf8)])
+        check(read()?.clip.kind == .link,"link")
+        check(!Board.isLink("https://example.com 참고") && !Board.isLink("a:b") && !Board.isLink("http://") && Board.isLink("mailto:a@example.com"),"what a link is")
+        put([.string:Data(count:Board.limit+1)])
+        if case .tooLarge = Board.read(board) { check(true,"large") } else { check(false,"a very large copy is refused") }
+
+        let png = Demo.picture(64,40), tiff = NSBitmapImageRep(data:png)!.tiffRepresentation!
+        put([.tiff:tiff])
+        let image = read().flatMap(Board.finish)
+        check(image?.clip.kind == .image && image?.clip.width == 64 && image?.clip.height == 40,"image size")
+        check(image?.payload.first?[NSPasteboard.PasteboardType.png.rawValue] != nil && image?.payload.first?.count == 1,"TIFF is kept as PNG")
+        put([.tiff:tiff,.string:Data("표".utf8)])
+        check(read()?.clip.kind == .text,"cells with a picture of themselves are text")
+        put([.png:Data([1,2,3])])
+        check(read().flatMap(Board.finish) == nil,"a broken image is left out")
+        if let image {
+            Board.write(image.clip,image.payload,plain:false,to:board)
+            check(NSImage(pasteboard:board) != nil && board.data(forType:.tiff) != nil && board.data(forType:.png) != nil,"image for old and new apps")
+        }
+        board.clearContents()
+        board.writeObjects([URL(fileURLWithPath:"/Applications") as NSURL,URL(fileURLWithPath:"/System") as NSURL])
+        let files = read()
+        check(files?.clip.kind == .file && files?.clip.files == ["/Applications","/System"],"files")
+        check(Board.write(files:["/nowhere/a"],to:board) == nil && read()?.clip.files.count == 2,"missing files leave the pasteboard alone")
+        check(Board.write(files:["/nowhere/a","/System"],to:board) != nil && read()?.clip.files == ["/System"],"files that remain")
+        board.releaseGlobally()
+    }
+
+    private static func vault() {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("dachsclip-check-\(UUID().uuidString)",isDirectory:true)
+        defer { try? FileManager.default.removeItem(at:folder) }
+        let home = folder.appendingPathComponent("history",isDirectory:true), key = SymmetricKey(size:.bits256)
+        do {
+            let vault = try Vault(folder:home,key:key)
+            let made = Demo.clips()
+            for one in made { try vault.save(one.clip,one.payload) }
+            let loaded = vault.load()
+            check(loaded.clips.count == made.count && loaded.damaged == 0 && loaded.clips.first?.text == made[0].clip.text,"saved and loaded")
+            check(try vault.payload(made[3].clip.id) == made[3].payload,"image data comes back the same")
+            var raw = Data()
+            for name in try FileManager.default.contentsOfDirectory(atPath:home.path) {
+                let file = home.appendingPathComponent(name)
+                raw.append(try Data(contentsOf:file))
+                let mode = try FileManager.default.attributesOfItem(atPath:file.path)[.posixPermissions] as? Int
+                check(mode == 0o600,"only the owner reads the files")
+            }
+            check(raw.range(of:Data("신제품".utf8)) == nil && raw.range(of:Data("bananapanya".utf8)) == nil && raw.range(of:Data("com.apple".utf8)) == nil,"nothing readable on disk")
+            let stranger = try Vault(folder:home,key:SymmetricKey(size:.bits256)).load()
+            check(stranger.clips.isEmpty && stranger.damaged == made.count && vault.load().clips.count == made.count,"another key reads nothing and removes nothing")
+            // Swap two entries.
+            let a = home.appendingPathComponent(made[0].clip.id.uuidString + ".data"), b = home.appendingPathComponent(made[1].clip.id.uuidString + ".data")
+            let bytes = try Data(contentsOf:a)
+            try Data(contentsOf:b).write(to:a)
+            check((try? vault.payload(made[0].clip.id)) == nil,"data moved to another entry is refused")
+            try bytes.write(to:a)
+            let orphan = home.appendingPathComponent(UUID().uuidString + ".data")
+            try Data([1]).write(to:orphan)
+            _ = vault.load()
+            check(!FileManager.default.fileExists(atPath:orphan.path),"leftover data is removed")
+
+            // The real keychain, under a name of its own.
+            let service = "com.bananapanya.dachsclip.check.\(UUID().uuidString)"
+            defer { VaultKey.remove(service) }
+            let place = folder.appendingPathComponent("kept",isDirectory:true)
+            check(try VaultKey.find(service) == nil,"no key yet")
+            try Vault.open(place,service:service).save(made[0].clip,made[0].payload)
+            check(try Vault.open(place,service:service).load().clips.count == 1,"the key comes back from the keychain")
+            VaultKey.remove(service)
+            check(try Vault.open(place,service:service).load().clips.isEmpty,"a lost key starts over")
+            let aside = try FileManager.default.contentsOfDirectory(atPath:folder.path).filter { $0.hasPrefix("kept-locked-") }
+            check(aside.count == 1,"files of a lost key are set aside")
+        } catch { check(false,"vault: \(error)") }
+    }
+
+    private static func history() {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("dachsclip-check-\(UUID().uuidString)",isDirectory:true)
+        defer { try? FileManager.default.removeItem(at:folder) }
+        guard let vault = try? Vault(folder:folder,key:SymmetricKey(size:.bits256)) else { check(false,"vault"); return }
+        let h = History(vault:vault)
+        h.add(Demo.text("하나","a","a",minutes:3)); h.add(Demo.text("둘","a","a",minutes:2)); h.add(Demo.text("셋","a","a",minutes:1))
+        let first = h.clips[2]
+        h.update(first.id) { $0.pinned = true }
+        let again = h.add(Demo.text("하나","b","b",minutes:0))
+        check(h.clips.map(\.text) == ["하나","셋","둘"] && again.id == first.id && again.copies == 2 && again.pinned && again.app == "b","the same text moves up")
+        check(h.payload(again)?.first?.values.first == Data("하나".utf8),"payload")
+        let gone = h.remove(h.clips[1].id)
+        check(h.clips.count == 2 && gone?.payload.isEmpty == false,"removed")
+        h.settle()
+        check(vault.load().clips.count == 2,"removed from disk")
+        if let gone { h.restore(gone) }
+        check(h.clips.map(\.text) == ["하나","셋","둘"],"undo puts it back in place")
+        h.settle()
+        check(vault.load().clips.map(\.text) == ["하나","셋","둘"],"disk follows")
+
+        let day = 86400.0, now = Date()
+        h.update(h.clips[0].id) { $0.used = now-40*day }
+        h.update(h.clips[2].id) { $0.used = now-40*day }
+        check(h.prune(Keeping(days:0,megabytes:0),now:now) == 0,"no limits")
+        check(h.prune(Keeping(days:30,megabytes:0),now:now) == 1 && h.clips.map(\.text) == ["하나","셋"],"old clips go and pinned ones stay")
+        var big = Demo.text("큰 것","a","a",minutes:0)
+        big.clip.bytes = 2 << 20
+        h.add(big)
+        check(h.prune(Keeping(days:0,megabytes:1),now:now) == 2 && h.clips.map(\.text) == ["하나"],"size limit keeps pinned clips")
+        h.add(Demo.text("넷","a","a",minutes:0))
+        h.clear(pinned:false)
+        check(h.clips.map(\.text) == ["하나"],"clear keeps pinned clips")
+        h.settle()
+        check(vault.load().clips.count == 1,"cleared from disk")
+
+        let demo = Demo.model()
+        check(demo.history.find(Query("ㄱㅎㅇ")).count == 1 && demo.history.find(Query("매출")).first?.kind == .image,"text and words in an image")
+        check(demo.history.find(Query("safari.app")).first?.kind == .file && demo.history.find(Query("터미널")).count == 1,"file and app names")
+        check(demo.history.find(Query("rlghlr")).count == 1,"falls back to the other input source")
+        let calendar = Calendar.current, noon = calendar.date(from:DateComponents(year:2026,month:12,day:25,hour:12))!
+        check(When.text(noon-30,now:noon) == "방금" && When.text(noon-300,now:noon) == "5분 전" && When.text(noon-7200,now:noon) == "2시간 전"
+              && When.text(noon-day,now:noon) == "어제" && When.text(noon-10*day,now:noon) == "12월 15일" && When.text(noon-400*day,now:noon) == "2025년 11월 20일","times")
+    }
+
+    private static func pasting() {
+        let m = Demo.model()
+        var presses = [String](), notes = [String](), closed = 0
+        m.press = { done in presses.append(m.board.string(forType:.string) ?? m.board.types?.first?.rawValue ?? ""); done() }
+        m.toast = { notes.append($0) }
+        m.close = { closed += 1 }
+        m.show()
+        let text = m.shown[0]
+        m.paste()
+        check(presses == [text.text] && closed == 1,"↩ pastes the first clip")
+        m.selected = m.shown[2].id
+        let third = m.shown[2]
+        m.paste()
+        check(presses.last == third.text && m.shown[0].id == third.id,"a pasted clip moves to the top")
+
+        presses = []
+        m.show()
+        m.step(1,marking:true); m.step(1,marking:true)
+        check(m.marked == m.shown.prefix(3).map(\.id),"⇧↓ adds clips in order")
+        m.step(-1,marking:true)
+        check(m.marked == m.shown.prefix(2).map(\.id),"⇧↑ takes the last one out")
+        let joined = m.subjects.map(\.text).joined(separator:"\n")
+        m.paste()
+        check(presses == [joined],"several texts are one paste")
+
+        presses = []
+        m.show()
+        let picture = m.shown.first { $0.kind == .image }!, words = m.shown.first { $0.kind == .text }!
+        m.selected = picture.id
+        m.toggle(words)
+        check(m.marked == [picture.id,words.id],"⌘ click keeps the order")
+        m.paste()
+        check(wait { presses.count == 2 } && presses[1] == words.text,"different kinds go in one after another")
+
+        presses = []; notes = []
+        m.show()
+        m.step(1,marking:true); m.step(1,marking:true)
+        let three = m.subjects
+        m.startQueue()
+        check(m.queue.count == 2 && presses.count == 1,"the first of the queue is pasted at once")
+        m.pasteNext(); m.pasteNext()
+        check(m.queue.isEmpty && presses.count == 3 && m.board.string(forType:.string) == three[2].text,"the queue runs in order")
+        check(notes.last == "모두 붙여넣었습니다","the end of the queue is announced")
+
+        m.access = false
+        presses = []
+        m.show(); m.paste()
+        check(presses.isEmpty && notes.last?.contains("권한") == true && m.board.string(forType:.string) == m.shown[0].text,"without permission it is copied")
+        m.show(); m.selected = m.shown.first { $0.kind == .file }!.id; m.history.update(m.selected!) { $0.files = ["/nowhere/a"] }; m.refresh()
+        let before = m.board.changeCount
+        m.paste()
+        check(m.board.changeCount == before && m.message.contains("파일"),"a missing file is explained")
+        m.board.releaseGlobally()
+    }
+
+    private static func keys() {
+        let m = Demo.model()
+        var presses = 0, closed = 0, settings = 0
+        m.press = { presses += 1; $0() }
+        m.close = { closed += 1 }
+        m.openSettings = { settings += 1 }
+        m.show()
+        check(m.key(kVK_DownArrow,[]) && m.selected == m.shown[1].id && m.key(kVK_UpArrow,[]) && m.key(kVK_UpArrow,[]) && m.selected == m.shown.last?.id,"arrows go around")
+        let fourth = m.shown[3]
+        check(m.key(kVK_ANSI_4,.command) && presses == 1 && m.shown[0].id == fourth.id,"⌘4")
+        check(m.key(kVK_ANSI_4,.command,repeated:true) && presses == 1,"a held key pastes once")
+        check(!m.key(kVK_Return,[],composing:true) && presses == 1,"an open syllable keeps ↩")
+        check(!m.key(kVK_ANSI_C,.command,editing:true) && m.key(kVK_ANSI_C,.command),"⌘C copies selected search text first")
+        m.show()
+        let id = m.shown[0].id, total = m.shown.count
+        check(m.key(kVK_ANSI_P,.command) && m.shown[0].pinned && m.key(kVK_ANSI_P,.command) && !m.shown[0].pinned,"⌘P")
+        check(!m.key(kVK_ANSI_Z,.command),"⌘Z is left to the search text when nothing was removed")
+        check(m.key(kVK_Delete,.command) && m.shown.count == total-1 && m.key(kVK_ANSI_Z,.command) && m.shown[0].id == id,"⌘⌫ and ⌘Z")
+        check(m.key(kVK_Tab,[]) && m.scope == .pinned && m.shown.count == 2 && m.key(kVK_Tab,.shift) && m.key(kVK_Tab,.shift) && m.scope == .kind(.file) && m.shown.count == 1,"Tab")
+        m.scope = .all
+        m.search("ㄱㅎㅇ")
+        m.step(1,marking:true)
+        closed = 0
+        check(m.key(kVK_Escape,[]) && m.marked.isEmpty && m.key(kVK_Escape,[]) && m.text.isEmpty && closed == 0 && m.key(kVK_Escape,[]) && closed == 1,"esc goes back one step at a time")
+        check(m.key(kVK_ANSI_Comma,.command) && settings == 1,"⌘,")
+        m.board.releaseGlobally()
+
+        var prefs = Preferences()
+        prefs.days = 7
+        let data = try! JSONEncoder().encode(prefs)
+        check(try! JSONDecoder().decode(Preferences.self,from:data) == prefs,"settings")
+        let odd = try! JSONDecoder().decode(Preferences.self,from:Data(#"{"days":7,"key":"new key"}"#.utf8))
+        check(odd == prefs,"one unknown setting leaves the others")
+        check(ControlPermission(26).name == "손쉬운 사용" && ControlPermission(27,2).name == "기기 제어 및 데이터 접근" && ControlPermission(27,3).perApp,"permission names")
+    }
+
+    private static func writing() {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("dachsclip-check-\(UUID().uuidString)",isDirectory:true)
+        defer { try? FileManager.default.removeItem(at:folder) }
+        guard let vault = try? Vault(folder:folder,key:SymmetricKey(size:.bits256)) else { check(false,"vault"); return }
+        let m = Demo.model(vault:vault)
+        var focused = 0
+        m.focus = { focused += 1 }
+        m.show()
+        let address = m.shown[2], total = m.shown.count
+        m.selected = address.id
+        check(m.key(kVK_ANSI_E,.command) && m.draft?.text == address.text && m.draft?.name == "","⌘E opens the clip")
+        check(!m.key(kVK_Return,[]) && !m.key(kVK_ANSI_P,.command) && !m.key(kVK_Delete,.command) && !m.key(kVK_Tab,[]) && m.history.clips.count == total,"keys belong to the text")
+        m.draft?.text = "버릴 글"
+        check(m.key(kVK_Escape,[]) && m.draft == nil && focused == 1 && m.current?.text == address.text,"esc keeps the old text")
+
+        _ = m.key(kVK_ANSI_E,.command)
+        m.draft?.name = "  회사   주소 "
+        check(m.key(kVK_Return,.command) && m.current?.title == "회사 주소" && m.current?.text == address.text,"a name alone")
+        check(m.history.find(Query("ㅎㅅㅈㅅ")).map(\.id) == [address.id] && m.history.find(Query("세종대로")).map(\.id) == [address.id],"found by name and by content")
+        let again = m.history.add(Demo.text(address.text,"b","b",minutes:0))
+        check(again.id == address.id && again.name == "회사 주소","copying it again keeps the name")
+
+        // Formatting belongs to the old text. A name alone must not cost it.
+        var rich = Demo.text("서식 있는 글","a","a",minutes:0)
+        rich.payload[0][NSPasteboard.PasteboardType.rtf.rawValue] = Data("{\\rtf1 hi}".utf8)
+        m.take(rich); m.show(); m.edit()
+        m.draft?.name = "이름"; m.saveDraft()
+        check(m.history.payload(m.current!)?.first?.count == 2,"a new name keeps the formatting")
+        m.edit(); m.draft?.text = "https://example.com/new"; m.saveDraft()
+        check(m.current?.kind == .link && m.current?.name == "이름" && m.history.payload(m.current!)?.first?.count == 1,"a new text drops the formatting and may become a link")
+
+        m.selected = m.shown.first { $0.text.hasPrefix("git log") }!.id
+        let changed = m.selected, before = m.history.clips.count
+        m.edit(); m.draft?.text = address.text; m.saveDraft()
+        check(m.history.clips.count == before-1 && m.current?.id == changed && m.current?.pinned == true && m.current?.name == "회사 주소","two clips with one text become one")
+
+        m.search("없는 말")
+        check(m.key(kVK_ANSI_N,.command) && m.draft?.id == nil && m.draft?.ready == false && m.key(kVK_Return,.command) && m.draft != nil,"⌘N, and nothing blank is saved")
+        m.draft?.text = "새로 쓴 인사말"; m.draft?.name = "인사"
+        m.hidden(); m.show()
+        check(m.draft?.text == "새로 쓴 인사말","a draft outlives the list")
+        m.saveDraft()
+        check(m.current?.text == "새로 쓴 인사말" && m.current?.pinned == true && m.current?.name == "인사" && m.text.isEmpty,"a new clip is pinned and shown")
+        m.edit(); m.draft?.name = ""; m.saveDraft()
+        check(m.current?.name == nil && m.current?.title == "새로 쓴 인사말","a name can go")
+        m.edit(); _ = m.history.remove(m.draft!.id!); m.draft?.text = "살린 글"; m.saveDraft()
+        check(m.current?.text == "살린 글","text survives when its clip is gone")
+
+        m.selected = m.shown.first { $0.kind == .image }!.id
+        m.edit()
+        check(m.draft?.text == nil && m.draft?.ready == true,"an image takes only a name")
+        m.draft?.name = "매출 표"; m.saveDraft()
+        check(m.current?.title == "매출 표" && m.current?.kind == .image,"an image with a name")
+        let long = m.history.add(Board.capture(String(repeating:"가",count:Draft.limit+1)))
+        check(Draft(long).text == nil,"a very long text takes only a name")
+
+        m.history.settle()
+        let kept = vault.load()
+        check(kept.damaged == 0 && kept.clips.contains { $0.name == "매출 표" } && Set(kept.clips.map(\.digest)) == Set(m.history.clips.map(\.digest)),"disk follows")
+        let old = try! JSONSerialization.jsonObject(with:JSONEncoder().encode(address)) as! [String:Any]
+        check(old["name"] == nil && (try? JSONDecoder().decode(Clip.self,from:JSONSerialization.data(withJSONObject:old))) != nil,"clips from before names still load")
+        m.board.releaseGlobally()
+    }
+
+    private static func using() {
+        let m = Demo.model()
+        var pasted = [String](), opened = [URL](), shown = [URL](), saved = [(Data,String)](), menus = 0
+        m.press = { pasted.append(m.board.string(forType:.string) ?? ""); $0() }
+        m.open = { opened = $0 }
+        m.reveal = { shown = $0 }
+        m.export = { saved.append(($0,$1)) }
+        m.openMenu = { menus += 1 }
+        func choose(_ kind: Kind) { m.show(); m.selected = m.shown.first { $0.kind == kind }!.id }
+        choose(.link)
+        check(m.key(kVK_ANSI_O,.command) && opened.map(\.absoluteString) == ["https://bananapanya.com/apps/dachsdeck/"],"⌘O opens a link")
+        choose(.file)
+        check(m.key(kVK_ANSI_O,[.command,.shift]) && shown.map(\.path) == ["/Applications/Safari.app","/System/Applications/Notes.app"].filter { FileManager.default.fileExists(atPath:$0) },"⇧⌘O shows files in Finder")
+        m.history.update(m.selected!) { $0.files = ["/nowhere/a"] }; m.refresh()
+        opened = []; m.openClips()
+        check(opened.isEmpty && m.message.contains("옮겨졌거나"),"a missing file is explained")
+        choose(.text); m.openClips()
+        check(opened.isEmpty && !m.message.isEmpty,"plain text does not open")
+        _ = m.key(kVK_ANSI_S,.command)
+        check(saved.isEmpty,"⌘S is for images")
+
+        choose(.image)
+        check(m.key(kVK_ANSI_S,.command) && saved.count == 1 && saved[0].1 == NSPasteboard.PasteboardType.png.rawValue && NSImage(data:saved[0].0) != nil,"⌘S hands over the image")
+        choose(.image)
+        check(m.key(kVK_ANSI_T,.command) && pasted.last == "4분기 매출 보고\n전년보다 18% 성장","⌘T pastes the words of an image")
+        choose(.text); let count = pasted.count; m.pasteWords()
+        check(pasted.count == count && !m.message.isEmpty,"⌘T needs an image")
+
+        check(Recast.oneLine.apply(" 가\r\n\n  나 다\n") == "가 나 다" && Recast.trimmed.apply("\n 가\n나 \n") == "가\n나" && Recast.upper.apply("aB가") == "AB가" && Recast.lower.apply("aB") == "ab","changes on the way out")
+        choose(.text)
+        let first = m.current!.text
+        m.paste(as:.oneLine)
+        check(pasted.last?.contains("\n") == false && pasted.last?.hasPrefix("신제품 기획안") == true && m.shown[0].text == first,"the clip itself stays")
+
+        func titles(_ clips: [Clip]) -> [String] { m.actions(clips).flatMap { $0 }.map(\.title) }
+        choose(.image)
+        let image = titles(m.subjects)
+        check(image.contains("파일로 저장…") && image.contains("이미지 속 글자 붙여넣기") && image.contains("이름 붙이기…") && !image.contains("바꿔서 붙여넣기") && !image.contains("열기"),"what an image offers")
+        choose(.text)
+        check(titles(m.subjects).contains("바꿔서 붙여넣기") && titles(m.subjects).contains("고치기…") && !titles(m.subjects).contains("열기"),"what a text offers")
+        m.step(1,marking:true)
+        check(!titles(m.subjects).contains("고치기…") && titles(m.subjects).contains("지우기"),"several clips are not changed at once")
+        let other = m.shown.last!
+        check(m.targets(other) == [other] && m.targets(m.subjects[0]).count == 2,"a right click takes the chosen clips along")
+        m.aim(other)
+        check(m.marked.isEmpty && m.selected == other.id,"a right click elsewhere starts over")
+        let menu = ActionItem.menu(m.actions(m.subjects))
+        guard let last = menu.items.last as? ActionItem else { check(false,"menu"); return }
+        let total = m.history.clips.count
+        menu.performActionForItem(at:menu.index(of:last))
+        check(last.title == "지우기" && m.history.clips.count == total-1 && !m.history.clips.contains(other),"the menu does what it says")
+        check(m.key(kVK_ANSI_K,.command) && menus == 1,"⌘K")
+
+        let blue = Swatch(" #2A64DB\n")
+        check(blue?.name == "RGB 42, 100, 219" && Swatch("#fff")?.name == "RGB 255, 255, 255" && Swatch("#00000080")?.name == "RGBA 0, 0, 0, 50%","color codes")
+        check(Swatch("2A64DB") == nil && Swatch("#12345") == nil && Swatch("#제목") == nil && Swatch("#ff-0000") == nil && Swatch("# fff") == nil && Swatch("#abc def") == nil,"what is not a color")
+
+        var prefs = Preferences(); let now = Date()
+        prefs.pause(until:now+60)
+        check(prefs.paused && !prefs.pauseEnded(now) && prefs.pauseEnded(now+61),"a pause with an end")
+        check(try! JSONDecoder().decode(Preferences.self,from:JSONEncoder().encode(prefs)) == prefs,"the end is kept")
+        prefs.pause()
+        check(!prefs.pauseEnded(now+1_000_000),"a pause without an end")
+        prefs.resume()
+        check(prefs == Preferences(),"on again")
+        m.board.releaseGlobally()
+    }
+
+    private static func typing() {
+        let m = Demo.model()
+        m.show()
+        let panel = ClipPanel(m)
+        panel.setFrameOrigin(CGPoint(x:-30000,y:-30000))
+        panel.contentView?.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until:Date()+0.1)
+        panel.focusSearch()
+        guard let editor = panel.firstResponder as? NSTextView else { check(false,"search field"); return }
+        editor.setMarkedText("깋",selectedRange:NSRange(location:1,length:0),replacementRange:NSRange(location:NSNotFound,length:0))
+        RunLoop.main.run(until:Date()+0.05)
+        check(m.text == "깋" && editor.hasMarkedText() && m.current?.text.contains("기획안") == true,"search follows an open syllable")
+        m.search("")
+        RunLoop.main.run(until:Date()+0.05)
+        check(editor.string.isEmpty && !editor.hasMarkedText(),"clearing drops the open syllable")
+
+        m.focus = { DispatchQueue.main.async { panel.focusSearch() } }
+        m.compose()
+        check(wait { (panel.firstResponder as? NSTextView)?.enclosingScrollView != nil },"a draft takes the keys")
+        guard let body = panel.firstResponder as? NSTextView else { return }
+        body.insertText("안",replacementRange:NSRange(location:NSNotFound,length:0))
+        body.setMarkedText("녕",selectedRange:NSRange(location:1,length:0),replacementRange:NSRange(location:NSNotFound,length:0))
+        RunLoop.main.run(until:Date()+0.05)
+        check(m.draft?.text == "안녕" && body.hasMarkedText(),"a draft follows an open syllable")
+        check(m.key(kVK_Return,.command,composing:true) && m.current?.text == "안녕","⌘↩ keeps the open syllable")
+        check(wait { (panel.firstResponder as? NSTextView)?.delegate is FindField },"the search takes the keys back")
+        m.board.releaseGlobally()
+    }
+
+    private static func watching() {
+        let now = Date()
+        check(Watcher.hidden("a",[],nil,excluded:["a"],now:now) && Watcher.hidden("b",[("a",now-0.5)],nil,excluded:["a"],now:now)
+              && Watcher.hidden("b",[],"a",excluded:["a"],now:now) && !Watcher.hidden("b",[("a",now-3)],nil,excluded:["a"],now:now),"excluded apps")
+        let board = NSPasteboard.withUniqueName(), watcher = Watcher(board)
+        var found = [Clip]()
+        watcher.found = { found.append($0.clip) }
+        board.clearContents(); board.setString("전에 복사",forType:.string)
+        watcher.start()
+        RunLoop.main.run(until:Date()+0.7)
+        check(found.isEmpty,"earlier copies stay out")
+        board.clearContents(); board.setString("새로 복사",forType:.string)
+        check(wait { found.count == 1 } && found[0].text == "새로 복사","a new copy is found")
+        watcher.skip(Board.write(text:"직접 쓴 것",to:board))
+        RunLoop.main.run(until:Date()+0.7)
+        check(found.count == 1,"the app's own writes stay out")
+        watcher.stop()
+        board.releaseGlobally()
+
+    }
+
+    private static func words() {
+        let m = Demo.model([])
+        let data = Demo.picture(1200,600,words:"초성 검색 시험\nInvoice 2048")
+        var clip = Clip(kind:.image)
+        clip.digest = "ocr"
+        m.take(Captured(clip:clip,payload:[[NSPasteboard.PasteboardType.png.rawValue:data]]))
+        let start = Date()
+        check(wait(60) { m.shown.first?.scanned == true },"words in an image are read")
+        print("words read in \(Int(Date().timeIntervalSince(start)*1000)) ms")
+        let read = m.shown.first?.text ?? ""
+        check(m.history.find(Query("invoice")).count == 1 && m.history.find(Query("ㅊㅅ ㄱㅅ")).count == 1,"image found by its words, read as: \(read)")
+        m.board.releaseGlobally()
+    }
+
+    private static func speed() {
+        let h = History(vault:nil)
+        let filler = String(repeating:"회의록 정리와 다음 분기 일정 확인 meeting notes ",count:20)
+        for i in 0..<5000 { h.add(Demo.text("\(i) \(filler)","a","a",minutes:Double(5000-i))) }
+        h.add(Demo.text(String(repeating:"긴 문서 내용 ",count:100_000) + "찾을 기획안","a","a",minutes:0))
+        _ = h.find(Query("준비"))
+        for typed in ["ㄱㅎㅇ","기획안","meeting"] {
+            let start = Date(), hits = h.find(Query(typed)).count
+            let ms = Date().timeIntervalSince(start)*1000
+            print(String(format:"5,001 clips, %.1f MB of text, ",Double(h.bytes)/1_048_576) + "\(typed): \(hits) found in \(Int(ms)) ms")
+            check(ms < 400,"search stays quick")
+        }
+    }
+}
