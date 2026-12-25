@@ -11,7 +11,7 @@ app="$scratch/DachsClip.app"
 icons="$scratch/DachsClip.iconset"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$icons"
 cp Info.plist "$app/Contents/Info.plist"
-xcrun swift Scripts/MakeIcon.swift "$icons"
+xcrun swift Scripts/MakeIcon.swift Assets/DachsClip.png "$icons"
 iconutil -c icns "$icons" -o "$app/Contents/Resources/DachsClip.icns"
 binaries=()
 for arch in ${ARCHS:-$(uname -m)}; do
