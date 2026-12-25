@@ -13,7 +13,9 @@ final class WordReader {
     private var helper: (process: Process, to: FileHandle, from: FileHandle)?
     private var rest: DispatchWorkItem?
 
-    var running: Bool { queue.sync { helper != nil } }
+    /// The helper's process, while there is one.
+    var pid: Int32? { queue.sync { helper?.process.processIdentifier } }
+    var running: Bool { pid != nil }
 
     /// `image` is asked for on the reader's own queue, so only one image is in memory at a time. `done` gets nil when nothing could be read.
     func read(_ image: @escaping () -> Data?, _ done: @escaping (String?) -> Void) {
@@ -28,6 +30,8 @@ final class WordReader {
     }
 
     private func ask(_ image: Data) -> String? {
+        // A helper that was ended while it waited is let go, so that this image gets a new one and is not lost with it.
+        if helper?.process.isRunning == false { dismiss() }
         // Without a helper the words are still read, here.
         guard let helper = helper ?? start() else { return Self.words(in:image) }
         // A helper that never answers must not hold up every later image.

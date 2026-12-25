@@ -49,6 +49,17 @@ enum Checks {
         check(Search.line("  첫 줄\n\n둘째\t줄 ",Query("")) == "첫 줄 둘째 줄","one line")
         check(Search.marks(Query("ㄱㅎㅇ"),in:"신제품 기획안") == [4..<7] && Search.marks(Query("제품기"),in:"신제품 기획안") == [1..<5],"marks")
         check(Search.marks(Query("신제 제품"),in:"신제품") == [0..<3],"overlapping marks join")
+        check(Search.marks(Query("기"),in:"긴 기 기획") == [0..<1,2..<3,4..<5] && Search.marks(Query("lo"),in:"Hello, look") == [3..<5,7..<9]
+              && Search.marks(Query("rlghlr"),in:"기획 기획") == [0..<2,3..<5],"every match is marked")
+        for count in [0,1,511,512,513,2000,8999,9100] {
+            var seen = 0, index = long.startIndex
+            while index < long.endIndex, seen < count { seen += Search.normalize(String(long[index])).count; index = long.index(after:index) }
+            check(Search.index(in:long,after:count) == index,"the place after \(count) letters")
+        }
+        let part = Search.excerpt(long,Query("기획안")), whole = Search.excerpt(long,Query(""))
+        check(part.hasPrefix("…\n") && part.hasSuffix("여기에 숨은 기획안이 있다") && part.count < 300,"the preview starts near a match far into the text")
+        check(whole.count == 4002 && whole.hasPrefix("가나다") && whole.hasSuffix("\n…") && Search.excerpt(long,Query("가나다")) == whole
+              && Search.excerpt("짧은 글",Query("글")) == "짧은 글","and from the start otherwise")
         check(Query("  ").isEmpty && finds("",""),"empty search")
         // A match must start on a whole letter: 0x4100 0x0041 holds the bytes of 0x0041 at an odd place.
         check(Term("A").find(in:[0x6100,0x0161]) == nil,"no match between two letters")
@@ -93,6 +104,13 @@ enum Checks {
         check(image?.payload.first?[NSPasteboard.PasteboardType.png.rawValue] != nil && image?.payload.first?.count == 1,"TIFF is kept as PNG")
         put([.tiff:tiff,.string:Data("표".utf8)])
         check(read()?.clip.kind == .text,"cells with a picture of themselves are text")
+        let address = Data("https://example.com/a.png".utf8)
+        put([.tiff:tiff,.string:address])
+        check(read()?.clip.kind == .image,"an image copied in a browser is an image, not its address")
+        put([.tiff:tiff,.string:address,.rtf:Data("{\\rtf1 hi}".utf8)])
+        check(read()?.clip.kind == .link,"a cell that holds an address is a link")
+        put([.png:Data(),.string:address])
+        check(read()?.clip.kind == .link,"an address is kept when its image cannot be read")
         put([.png:Data([1,2,3])])
         check(read().flatMap(Board.finish) == nil,"a broken image is left out")
         if let image {
@@ -215,8 +233,16 @@ enum Checks {
         demo.rest()
         check(wait { demo.history.indexed == demo.history.clips.count },"an open list keeps the search")
         demo.board.releaseGlobally()
-        let long = String(repeating:"가",count:5000)
-        check(Preview.start(long).count == 4002 && Preview.start(long).hasSuffix("\n…") && Preview.start("짧은 글") == "짧은 글","a long text is shown from its start")
+        let far = String(repeating:"가나다 ",count:3000) + "여기에 숨은 기획안이 있다", long = Demo.model()
+        long.take(Demo.text(far,"a","a",minutes:0)); long.show()
+        let top = long.shown[0]
+        check(long.line(top) == Search.line(far,Query("")) && long.start(top).count == 4002 && long.start(top).hasPrefix("가나다"),"a long text is shown from its start")
+        long.search("ㄱㅎㅇ")
+        check(long.shown.first == top && long.line(top).hasPrefix("…") && long.line(top).contains("기획안") && long.start(top).hasPrefix("…\n")
+              && long.start(top).contains("숨은 기획안"),"the list and the preview follow the search into it")
+        long.history.update(top.id) { $0.name = "긴 글" }; long.refresh()
+        check(long.line(long.shown[0]) == "긴 글" && long.line(long.shown[0],content:true).contains("기획안"),"what is shown follows a change")
+        long.board.releaseGlobally()
         let calendar = Calendar.current, noon = calendar.date(from:DateComponents(year:2026,month:12,day:25,hour:12))!
         let lines = Clip(kind:.text,text:String(repeating:"가나다 ",count:40))
         check(lines.brief(10) == "가나다 가나다 가나…" && Clip(kind:.text,text:" 짧은\n글 ").brief() == "짧은 글","a short line for a menu")
@@ -286,6 +312,7 @@ enum Checks {
         m.pasteNext(); m.pasteNext()
         check(m.queue.isEmpty && presses.count == 3 && m.board.string(forType:.string) == three[2].text,"the queue runs in order")
         check(notes.last == "모두 붙여넣었습니다","the end of the queue is announced")
+        check(m.history.clips.prefix(3).map(\.id) == three.reversed().map(\.id),"each clip of the queue moves to the top as it is pasted")
 
         m.access = false
         presses = []
@@ -610,6 +637,12 @@ enum Checks {
         m.take(Captured(clip:second,payload:[[NSPasteboard.PasteboardType.png.rawValue:Demo.picture(900,400,words:"둘째 그림 Receipt")]]))
         check(wait(60) { m.history.clips.first { $0.digest == "ocr 2" }?.scanned == true } && m.history.find(Query("receipt")).count == 1
               && m.history.clips.first { $0.digest == "not an image" }?.scanned != true,"what cannot be read does not stop the next image")
+        if let helper = m.reader.pid { kill(helper,SIGKILL) }
+        RunLoop.main.run(until:Date()+0.3)
+        var third = Clip(kind:.image)
+        third.digest = "ocr 3"
+        m.take(Captured(clip:third,payload:[[NSPasteboard.PasteboardType.png.rawValue:Demo.picture(900,400,words:"셋째 그림 Ticket")]]))
+        check(wait(60) { m.history.clips.first { $0.digest == "ocr 3" }?.scanned == true } && m.history.find(Query("ticket")).count == 1,"a helper that was ended is replaced")
         m.board.releaseGlobally()
     }
 
@@ -625,5 +658,9 @@ enum Checks {
             print(String(format:"5,001 clips, %.1f MB of text, ",Double(h.bytes)/1_048_576) + "\(typed): \(hits) found in \(Int(ms)) ms")
             check(ms < 400,"search stays quick")
         }
+        let far = h.clips[0], start = Date(), line = Search.line(far.text,Query("기획안"),units:h.fields(far)[0])
+        let ms = Date().timeIntervalSince(start)*1000
+        print("a line from the end of \(far.text.count.formatted()) letters in \(Int(ms)) ms")
+        check(line.hasPrefix("…") && line.hasSuffix("찾을 기획안") && ms < 120,"a match at the end of a long text is shown quickly")
     }
 }

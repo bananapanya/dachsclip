@@ -49,6 +49,9 @@ final class ClipModel: ObservableObject {
     private var reading = Set<UUID>()
     /// True while the list is closed. Nobody sees it then, so it is not kept up to date.
     private var asleep = false
+    /// What is shown of each clip for this search. Finding the place in a very long text takes a while,
+    /// and the list is drawn again with every key, so each is worked out once and kept until the list changes.
+    private var drawn = (title:[UUID:String](),content:[UUID:String](),start:[UUID:String]())
 
     var close: () -> Void = {}
     var openSettings: () -> Void = {}
@@ -102,6 +105,7 @@ final class ClipModel: ObservableObject {
     func hidden() {
         undoable = []
         asleep = true
+        drawn = ([:],[:],[:])
     }
     /// Lets go of what only an open list needs: small pictures and the search's copy of every text.
     func rest() {
@@ -117,6 +121,7 @@ final class ClipModel: ObservableObject {
         refresh(reset:true)
     }
     func refresh(reset: Bool = false) {
+        drawn = ([:],[:],[:])
         // Opening the list refreshes it. Until then a search left in the field would run again for every copy.
         guard !asleep else { return }
         let place = shown.firstIndex { $0.id == selected } ?? 0
@@ -124,6 +129,22 @@ final class ClipModel: ObservableObject {
         marked.removeAll { id in !history.clips.contains { $0.id == id } }
         if reset { selected = shown.first?.id }
         else if !shown.contains(where:{ $0.id == selected }) { selected = shown.isEmpty ? nil : shown[min(place,shown.count-1)].id }
+    }
+    /// The text as the search has read it already, when this is the clip's own text and not its name.
+    private func units(_ clip: Clip, _ text: String) -> [UInt16]? { query.isEmpty || text != clip.text ? nil : history.fields(clip)[0] }
+    /// One line for the list: of the title, or of the content when a name stands above it.
+    func line(_ clip: Clip, content: Bool = false) -> String {
+        if let known = (content ? drawn.content : drawn.title)[clip.id] { return known }
+        let text = content ? clip.content : clip.title, made = Search.line(text,query,units:units(clip,text))
+        if content { drawn.content[clip.id] = made } else { drawn.title[clip.id] = made }
+        return made
+    }
+    /// The part of a text that the preview shows.
+    func start(_ clip: Clip) -> String {
+        if let known = drawn.start[clip.id] { return known }
+        let made = Search.excerpt(clip.text,query,units:units(clip,clip.text))
+        drawn.start[clip.id] = made
+        return made
     }
     func step(_ delta: Int, marking: Bool = false) {
         guard !shown.isEmpty else { return }
@@ -277,6 +298,8 @@ final class ClipModel: ObservableObject {
         queue.removeFirst()
         guard let clip = history.clips.first(where:{ $0.id == id }) else { pasteNext(); return }
         guard put(clip,plain:false) else { return }
+        history.touch(id)
+        refresh()
         let left = queue.count
         close()
         if prefs.paste && access { press {} }

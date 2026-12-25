@@ -132,10 +132,10 @@ struct ClipRow: View {
         HStack(spacing:10) {
             icon.frame(width:28,height:28)
             VStack(alignment:.leading,spacing:2) {
-                Marked(text:Search.line(clip.title,model.query),query:model.query).font(.system(size:13)).lineLimit(1)
+                Marked(text:model.line(clip),query:model.query).font(.system(size:13)).lineLimit(1)
                 // A name hides the content, so the second line shows it.
                 (clip.name == nil ? Text([clip.app,When.text(clip.used)].compactMap { $0 }.joined(separator:" · "))
-                                  : Text(Marked.styled(Search.line(clip.content,model.query),model.query)))
+                                  : Text(Marked.styled(model.line(clip,content:true),model.query)))
                     .font(.system(size:11)).foregroundStyle(chosen ? Color.white.opacity(0.85) : .muted).lineLimit(1)
             }
             Spacer(minLength:4)
@@ -190,7 +190,7 @@ struct Preview: View {
                 case .text, .link:
                     ScrollView {
                         if let swatch = Swatch(clip.text) { SwatchView(swatch:swatch,radius:8).frame(height:120).padding([.horizontal,.top],16) }
-                        Marked(text:Self.start(clip.text),query:model.query)
+                        Marked(text:model.start(clip),query:model.query)
                             .font(.system(size:13)).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading).padding(.horizontal,16).padding(.vertical,10)
                     }
                 case .image:
@@ -237,11 +237,6 @@ struct Preview: View {
     private func tool(_ symbol: String, _ name: String, _ key: String, tint: Bool = false, _ run: @escaping () -> Void) -> some View {
         Button(action:run) { Image(systemName:symbol).font(.system(size:12.5)).frame(width:28,height:26).contentShape(Rectangle()) }
             .buttonStyle(.plain).focusable(false).foregroundStyle(tint ? Color.accentColor : .muted).help(name + " " + key).accessibilityLabel(name)
-    }
-    /// The first part of a long text, without counting all of it.
-    static func start(_ text: String, _ length: Int = 4000) -> String {
-        let part = text.prefix(length+1)
-        return part.count > length ? String(part.dropLast()) + "\n…" : text
     }
     private func file(_ path: String) -> some View {
         let icon = Pictures.shared.icon(file:path)

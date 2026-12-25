@@ -120,15 +120,23 @@ struct Term {
         hangul = units.contains { Hangul.isSyllable($0) || Hangul.isConsonant($0) }
     }
     /// The first place where the word is found.
-    func find(in text: [UInt16]) -> Range<Int>? {
+    func find(in text: [UInt16]) -> Range<Int>? { find(in:text,from:0,exact:true) }
+    /// Every place where the word is found, one after another.
+    func all(in text: [UInt16]) -> [Range<Int>] {
+        var found = [Range<Int>](), from = 0
+        // Hangul is read letter by letter here, since 기 names 긴 as well and the letters as typed would step over it.
+        while let hit = find(in:text,from:from,exact:!hangul) { found.append(hit); from = hit.upperBound }
+        return found
+    }
+    private func find(in text: [UInt16], from: Int, exact: Bool) -> Range<Int>? {
         let count = units.count
-        guard count > 0, !text.isEmpty else { return nil }
+        guard count > 0, from < text.count else { return nil }
         return text.withUnsafeBufferPointer { text in
             units.withUnsafeBufferPointer { word in
-                if let exact = Self.exact(word,text) { return exact }
+                if exact, let hit = Self.exact(word,text,from) { return hit }
                 guard hangul else { return nil }
                 let last = count-1
-                var start = 0
+                var start = from
                 while start + last < text.count {
                     var i = 0
                     while i < last && Hangul.same(word[i],text[start+i]) { i += 1 }
@@ -142,8 +150,8 @@ struct Term {
             }
         }
     }
-    private static func exact(_ word: UnsafeBufferPointer<UInt16>, _ text: UnsafeBufferPointer<UInt16>) -> Range<Int>? {
-        var from = 0
+    private static func exact(_ word: UnsafeBufferPointer<UInt16>, _ text: UnsafeBufferPointer<UInt16>, _ start: Int) -> Range<Int>? {
+        var from = start
         while from + word.count <= text.count {
             let base = UnsafeRawPointer(text.baseAddress! + from)
             guard let hit = memmem(base,(text.count-from)*2,word.baseAddress!,word.count*2) else { return nil }
@@ -183,8 +191,9 @@ enum Search {
     static func isSpace(_ c: UInt16) -> Bool {
         c == 32 || (c >= 9 && c <= 13) || c == 0xA0 || c == 0x3000 || (c >= 0x2000 && c <= 0x200B) || c == 0x2028 || c == 0x2029
     }
+    /// Always four, the text first, so that what the search read of a text can be used again to show it.
     static func fields(_ clip: Clip) -> [[UInt16]] {
-        [normalize(String(clip.text.prefix(reach))),normalize(clip.fileNames.joined(separator:"\n")),normalize(clip.app ?? ""),normalize(clip.name ?? "")].filter { !$0.isEmpty }
+        [normalize(String(clip.text.prefix(reach))),normalize(clip.fileNames.joined(separator:"\n")),normalize(clip.app ?? ""),normalize(clip.name ?? "")]
     }
     static func matches(_ query: Query, _ fields: [[UInt16]], other: Bool = false) -> Bool {
         for (index,term) in query.terms.enumerated() {
@@ -194,21 +203,50 @@ enum Search {
         return true
     }
 
-    /// One line of the text to show in the list. It starts near the first match when that lies further in.
-    static func line(_ text: String, _ query: Query, length: Int = 180) -> String {
-        var start = text.startIndex
-        if !query.isEmpty {
-            let units = normalize(String(text.prefix(reach)))
-            if let hit = zip(query.terms,query.other).lazy.compactMap({ $0.find(in:units) ?? $1?.find(in:units) }).first?.lowerBound, hit > 24 {
-                var seen = 0, index = text.startIndex
-                while index < text.endIndex, seen < hit-12 { seen += normalize(String(text[index])).count; index = text.index(after:index) }
-                start = index
-            }
+    /// Where the first search word that is found begins, counted in the letters the search reads.
+    private static func first(_ query: Query, _ text: String, _ known: [UInt16]?) -> Int? {
+        guard !query.isEmpty else { return nil }
+        let units = known ?? normalize(String(text.prefix(reach)))
+        return zip(query.terms,query.other).lazy.compactMap { $0.find(in:units) ?? $1?.find(in:units) }.first?.lowerBound
+    }
+    /// The place in a text that comes after this many of the letters the search reads. The search leaves out spaces, so its places are not the text's.
+    /// Whole stretches are counted at a time. Letter by letter, the end of a long text was a third of a second away.
+    static func index(in text: String, after count: Int) -> String.Index {
+        var seen = 0, index = text.startIndex
+        while index < text.endIndex, seen < count {
+            let end = text.index(index,offsetBy:512,limitedBy:text.endIndex) ?? text.endIndex
+            let stretch = normalize(String(text[index..<end])).count
+            if seen + stretch < count { seen += stretch; index = end; continue }
+            while index < end, seen < count { seen += normalize(String(text[index])).count; index = text.index(after:index) }
         }
+        return index
+    }
+
+    /// One line of the text to show in the list. It starts near the first match when that lies further in.
+    /// `units` is the text as the search already read it, when that is at hand.
+    static func line(_ text: String, _ query: Query, length: Int = 180, units: [UInt16]? = nil) -> String {
+        var start = text.startIndex
+        if let hit = first(query,text,units), hit > 24 { start = index(in:text,after:hit-12) }
         let part = text[start...].prefix(length*4).split(whereSeparator:\.isWhitespace).joined(separator:" ")
         return (start > text.startIndex ? "…" : "") + part.prefix(length)
     }
-    /// The parts of a text that the search words name, as character offsets.
+    /// The part of a long text that the preview shows: its start, or the lines around the first match when that lies further in.
+    static func excerpt(_ text: String, _ query: Query, length: Int = 4000, units: [UInt16]? = nil) -> String {
+        guard let edge = text.index(text.startIndex,offsetBy:length,limitedBy:text.endIndex), edge < text.endIndex else { return text }
+        var start = text.startIndex
+        if let hit = first(query,text,units) {
+            let at = index(in:text,after:hit)
+            // A match in the last quarter of what fits would sit at the very bottom, or be cut in two.
+            if at >= text.index(edge,offsetBy:-length/4) {
+                start = text.index(at,offsetBy:-240,limitedBy:text.startIndex) ?? text.startIndex
+                // From the start of a line, when one starts close by.
+                if let line = text[start..<at].firstIndex(where:\.isNewline) { start = text.index(after:line) }
+            }
+        }
+        let part = text[start...].prefix(length+1)
+        return (start > text.startIndex ? "…\n" : "") + (part.count > length ? String(part.dropLast()) + "\n…" : String(part))
+    }
+    /// Every part of a text that the search words name, as character offsets.
     static func marks(_ query: Query, in text: String) -> [Range<Int>] {
         guard !query.isEmpty else { return [] }
         var units = [UInt16](), places = [Int]()
@@ -216,8 +254,11 @@ enum Search {
             for unit in normalize(String(c)) { units.append(unit); places.append(offset) }
         }
         var joined = [Range<Int>]()
-        let found = zip(query.terms,query.other).compactMap { $0.find(in:units) ?? $1?.find(in:units) }
-            .map { places[$0.lowerBound]..<places[$0.upperBound-1]+1 }.sorted { $0.lowerBound < $1.lowerBound }
+        // The other input source counts only for a word that is not there as typed.
+        let found = zip(query.terms,query.other).flatMap { term,other -> [Range<Int>] in
+            let direct = term.all(in:units)
+            return direct.isEmpty ? other?.all(in:units) ?? [] : direct
+        }.map { places[$0.lowerBound]..<places[$0.upperBound-1]+1 }.sorted { $0.lowerBound < $1.lowerBound }
         for range in found {
             if let last = joined.last, range.lowerBound <= last.upperBound {
                 joined[joined.count-1] = last.lowerBound..<max(last.upperBound,range.upperBound)

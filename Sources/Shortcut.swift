@@ -109,6 +109,10 @@ final class Hotkey {
             return noErr
         },1,&kind,Unmanaged.passUnretained(self).toOpaque(),&handler)
     }
+    deinit {
+        if let ref { UnregisterEventHotKey(ref) }
+        if let handler { RemoveEventHandler(handler) }
+    }
     /// False when the key could not be taken.
     func install(_ key: Shortcut) -> Bool {
         if let ref { UnregisterEventHotKey(ref) }

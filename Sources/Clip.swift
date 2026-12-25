@@ -145,34 +145,36 @@ enum Board {
             return .found(Captured(clip:clip,payload:[]))
         }
 
-        var payload = Payload(), words = [String](), size = 0
-        for item in items {
-            var kept = [String:Data]()
-            guard let text = item.string(forType:.string), !text.isEmpty else { continue }
-            words.append(text)
-            kept[NSPasteboard.PasteboardType.string.rawValue] = Data(text.utf8)
+        func image() -> Reading? {
+            for item in items {
+                guard let type = images.first(where:{ item.types.contains($0) }), let data = item.data(forType:type), !data.isEmpty else { continue }
+                var clip = Clip(kind:.image)
+                clip.bytes = data.count
+                return .found(Captured(clip:clip,payload:[[type.rawValue:data]]))
+            }
+            return nil
+        }
+        let words = items.map { $0.string(forType:.string) ?? "" }
+        let text = words.filter { !$0.isEmpty }.joined(separator:"\n"), link = isLink(text)
+        // Safari and Firefox copy an image together with its address, and the image is what was meant.
+        // Cells of a spreadsheet come with a picture of themselves too, but those have formatting.
+        if link, !items.contains(where:{ $0.types.contains(.rtf) }), let found = image() { return found }
+        guard !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else { return image() ?? .nothing }
+
+        var payload = Payload(), size = 0
+        for (item,text) in zip(items,words) where !text.isEmpty {
+            var kept = [NSPasteboard.PasteboardType.string.rawValue:Data(text.utf8)]
             for type in formats {
                 if let data = item.data(forType:type) { kept[type.rawValue] = data }
             }
             size += kept.values.reduce(0) { $0 + $1.count }
             payload.append(kept)
         }
-        let text = words.joined(separator:"\n")
-        if !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
-            guard size <= limit else { return .tooLarge }
-            var clip = Clip(kind:isLink(text) ? .link : .text,text:text)
-            clip.digest = digest(clip.kind,[Data(text.utf8)])
-            clip.bytes = size
-            return .found(Captured(clip:clip,payload:payload))
-        }
-
-        for item in items {
-            guard let type = images.first(where:{ item.types.contains($0) }), let data = item.data(forType:type), !data.isEmpty else { continue }
-            var clip = Clip(kind:.image)
-            clip.bytes = data.count
-            return .found(Captured(clip:clip,payload:[[type.rawValue:data]]))
-        }
-        return .nothing
+        guard size <= limit else { return .tooLarge }
+        var clip = Clip(kind:link ? .link : .text,text:text)
+        clip.digest = digest(clip.kind,[Data(text.utf8)])
+        clip.bytes = size
+        return .found(Captured(clip:clip,payload:payload))
     }
 
     /// The slow part of taking an image: TIFF is stored as PNG, which is far smaller. Runs in the background.
