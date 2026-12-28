@@ -6,7 +6,7 @@
 
 ## 설치
 
-1. [공증된 DMG](https://github.com/bananapanya/dachsclip/releases/download/v1.0.0/DachsClip-1.0.0.dmg)를 열고 DachsClip을 응용 프로그램 폴더로 드래그하세요. DMG로 직접 업데이트할 때는 실행 중인 DachsClip을 먼저 종료하세요.
+1. [공증된 DMG](https://github.com/bananapanya/dachsclip/releases/download/v1.0.1/DachsClip-1.0.1.dmg)를 열고 DachsClip을 응용 프로그램 폴더로 드래그하세요. DMG로 직접 업데이트할 때는 실행 중인 DachsClip을 먼저 종료하세요.
 2. DachsClip을 열면 빈 기록이 나옵니다. 이때부터 복사한 것이 쌓입니다.
 3. 바로 붙여넣으려면 기록 아래의 **바로 붙여넣기 허용**을 눌러 [권한](#권한)을 허용하세요.
 
@@ -150,5 +150,5 @@ bash release.sh
 
 ```bash
 xcrun swiftc -parse-as-library -swift-version 5 -target "$(uname -m)-apple-macos14.0" Sources/Updater.swift Tests/UpdateTest.swift -o build/UpdateTest
-build/UpdateTest 1.0.0
+build/UpdateTest 1.0.1
 ```
