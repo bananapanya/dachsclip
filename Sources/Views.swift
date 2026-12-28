@@ -388,6 +388,9 @@ struct RootView: View {
             Divider()
             if let warning = model.warning {
                 banner(warning,"exclamationmark.triangle",.orange) {
+                    if #available(macOS 15.4,*), BoardAccess.all.contains(warning) {
+                        Button("설정 열기") { model.close(); BoardAccess.open() }.controlSize(.small).focusable(false)
+                    }
                     Button { model.dismiss() } label: { Image(systemName:"xmark").font(.system(size:11,weight:.medium)).frame(width:22,height:22).contentShape(Rectangle()) }
                         .buttonStyle(.plain).focusable(false).foregroundStyle(Color.muted).help("닫기").accessibilityLabel("경고 닫기")
                 }
@@ -463,7 +466,11 @@ struct RootView: View {
                 if !asking { hint("⌘E","고치기"); hint("⌘⌫","지우기"); hint("Tab","종류") }
             }
             Spacer(minLength:0)
-            if asking { Button("바로 붙여넣기 허용") { model.close(); ControlPermission.request() }.buttonStyle(.link).focusable(false) }
+            if asking { Button("바로 붙여넣기 허용") {
+                model.close()
+                // The settings explain the steps that macOS leaves out.
+                if ControlPermission.current.perApp { model.openSettings() } else { ControlPermission.request() }
+            }.buttonStyle(.link).focusable(false) }
             if model.draft == nil && model.message.isEmpty && model.current != nil {
                 Button { model.openMenu() } label: { hint("⌘K","더 보기").contentShape(Rectangle()) }.buttonStyle(.plain).focusable(false)
             }

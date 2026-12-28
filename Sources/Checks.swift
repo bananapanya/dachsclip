@@ -332,6 +332,15 @@ enum Checks {
         check(m.queue.isEmpty,"a queue can be ended")
         m.press = press
 
+        m.leftOut = { "메모" }
+        presses = []
+        m.show(); m.selected = m.shown.first { $0.kind == .text }!.id; m.paste()
+        check(presses.count == 1 && notes.last?.contains("‘메모’") == true,"an app that was left out is named, and ⌘V is still sent")
+        m.show(); m.step(1,marking:true); m.startQueue()
+        check(notes.last?.contains("‘메모’") == true && notes.last?.contains("1개 남음") == true,"the queue names it too")
+        m.endQueue()
+        m.leftOut = { nil }
+
         m.access = false
         presses = []
         m.show(); m.selected = m.shown.first { $0.kind == .text }!.id; m.paste()
@@ -433,6 +442,13 @@ enum Checks {
               && Keyboard.place(kVK_ANSI_1,typing:"&") == kVK_ANSI_1 && Keyboard.place(kVK_UpArrow,typing:nil) == kVK_UpArrow
               && Keyboard.place(kVK_Return,.command) == kVK_Return && Keyboard.place(kVK_ANSI_P,[]) == kVK_ANSI_P,"⌘ keys go by their letter on other keyboards")
         check(ControlPermission(26).name == "손쉬운 사용" && ControlPermission(27,2).name == "기기 제어 및 데이터 접근" && ControlPermission(27,3).perApp,"permission names")
+        check(!ControlPermission(27,2).steps.contains("＋") && ControlPermission(27,3).steps.contains("＋") && ControlPermission(28).steps.contains("＋"),"the steps of macOS 27.3 are told")
+        check(ControlPermission.constant("kAXTrustedCheckOptionPrompt") as String? == "AXTrustedCheckOptionPrompt" && ControlPermission.constant("kAXNoSuchConstant") == nil,"a constant is found by its name")
+        func reach(_ allowed: [String?], _ granted: Bool = true) -> [Bool] {
+            let allows = { (bundle: String?) in allowed.contains(bundle) }
+            return [ControlPermission.limited(granted,allows),ControlPermission.leavesOut("a",granted,allows),ControlPermission.leavesOut("b",granted,allows)]
+        }
+        check(reach([nil]) == [false,false,false] && reach(["a"]) == [true,false,true] && reach([],false) == [false,false,false],"apps that were left out are known")
     }
 
     private static func writing() {
@@ -673,6 +689,9 @@ enum Checks {
         let now = Date()
         check(Watcher.hidden("a",[],nil,excluded:["a"],now:now) && Watcher.hidden("b",[("a",now-0.5)],nil,excluded:["a"],now:now)
               && Watcher.hidden("b",[],"a",excluded:["a"],now:now) && !Watcher.hidden("b",[("a",now-3)],nil,excluded:["a"],now:now),"excluded apps")
+        if #available(macOS 15.4,*) {
+            check(BoardAccess.warning(.default) == nil && BoardAccess.warning(.alwaysAllow) == nil && Set(BoardAccess.all).count == 2,"macOS asking or refusing is told")
+        }
         let board = NSPasteboard.withUniqueName(), watcher = Watcher(board)
         var found = [Clip]()
         watcher.found = { found.append($0.clip) }

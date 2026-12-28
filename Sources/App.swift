@@ -137,6 +137,10 @@ final class DachsClip: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenu
             // Give the app underneath a moment to become the key window again.
             DispatchQueue.main.asyncAfter(deadline:.now()+0.06) { Paster.press(done) }
         }
+        model.leftOut = {
+            guard let app = NSWorkspace.shared.frontmostApplication, app != .current, ControlPermission.leavesOut(app.bundleIdentifier) else { return nil }
+            return app.localizedName ?? app.bundleIdentifier
+        }
         model.changed = { [weak self] old in self?.apply(old) }
         model.queueChanged = { [weak self] _ in DispatchQueue.main.async { self?.markItem() } }
         model.choosingKey = { [weak self] choosing in
@@ -154,7 +158,7 @@ final class DachsClip: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenu
         }
         NSApp.appearance = model.prefs.look.appearance
         makeItem()
-        model.access = ControlPermission.granted
+        checkAccess()
         installKey()
         if model.prefs.pauseEnded() { model.prefs.resume() }
         if !model.prefs.paused { watcher.start() }
@@ -162,8 +166,7 @@ final class DachsClip: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenu
         model.readMissing()
         let permission = Timer.scheduledTimer(withTimeInterval:3,repeats:true) { [weak self] _ in
             guard let self, self.panel.isVisible || self.settings?.isVisible == true || !self.model.access else { return }
-            let now = ControlPermission.granted
-            if self.model.access != now { self.model.access = now }
+            self.checkAccess()
             self.checkBoard()
         }
         permission.tolerance = 1
@@ -223,12 +226,16 @@ final class DachsClip: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenu
         model.updater.installOnQuit()
     }
 
-    /// macOS can ask before each read, or refuse. Then copies would go missing without a word.
+    private func checkAccess() {
+        let access = ControlPermission.granted, limited = access && ControlPermission.limited
+        if model.access != access { model.access = access }
+        if model.limited != limited { model.limited = limited }
+    }
     private func checkBoard() {
         guard #available(macOS 15.4,*) else { return }
-        let text = "macOS가 클립보드 읽기를 막고 있어 기록하지 못합니다. 시스템 설정의 개인정보 보호 및 보안에서 DachsClip을 허용하세요"
-        if watcher.board.accessBehavior == .alwaysDeny { if model.warning != text, model.dismissed != text { model.warning = text } }
-        else if model.warning == text { model.warning = nil }
+        let text = BoardAccess.warning(watcher.board.accessBehavior)
+        if let text { if model.warning != text, model.dismissed != text { model.warning = text } }
+        else if let old = model.warning, BoardAccess.all.contains(old) { model.warning = nil }
     }
     private func apply(_ old: Preferences) {
         let now = model.prefs
@@ -257,7 +264,7 @@ final class DachsClip: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenu
     private func show() {
         rest?.cancel()
         rest = nil
-        model.access = ControlPermission.granted
+        checkAccess()
         model.show()
         panel.place()
         panel.makeKeyAndOrderFront(nil)
@@ -387,6 +394,8 @@ final class DachsClip: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenu
             for clip in some {
                 add(clip.brief(),#selector(pasteClip(_:)),clip.id,to:list)
                 list.items.last?.image = NSImage(systemSymbolName:clip.kind.symbol,accessibilityDescription:clip.kind.name)
+                // macOS 27 hides symbols in menus. These tell an image from a text of the same name.
+                if #available(macOS 27,*) { list.items.last?.preferredImageVisibility = .visible }
             }
             menu.addItem(withTitle:title,action:nil,keyEquivalent:"").submenu = list
         }

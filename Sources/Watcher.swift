@@ -1,5 +1,22 @@
 import AppKit
 
+/// macOS can ask before an app reads what another one copied, or refuse. Then copies go missing.
+@available(macOS 15.4,*)
+enum BoardAccess {
+    static func warning(_ behavior: NSPasteboard.AccessBehavior) -> String? {
+        switch behavior {
+        case .alwaysDeny: return "macOS가 클립보드 읽기를 막고 있어 기록하지 못합니다. 시스템 설정의 ‘다른 앱에서 붙여넣기’에서 DachsClip을 허용하세요"
+        // Reported only once macOS has really asked. Until then it is `.default`.
+        case .ask: return "macOS가 복사할 때마다 클립보드를 읽어도 되는지 묻습니다. 시스템 설정의 ‘다른 앱에서 붙여넣기’에서 DachsClip을 항상 허용하세요"
+        default: return nil
+        }
+    }
+    static let all = [NSPasteboard.AccessBehavior.alwaysDeny,.ask].compactMap(warning)
+    static func open() {
+        if let url = URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_Pasteboard") { NSWorkspace.shared.open(url) }
+    }
+}
+
 /// macOS sends no notice when something is copied. Every clipboard app compares a counter a few times a second.
 final class Watcher {
     let board: NSPasteboard
@@ -50,7 +67,9 @@ final class Watcher {
         guard board.changeCount != count else { return }
         count = board.changeCount
         let front = NSWorkspace.shared.frontmostApplication
-        let source = board.string(forType:Board.source)
+        // macOS can ask about every read. An excluded app is known without one, and most copies do not name their source.
+        guard !Self.hidden(front?.bundleIdentifier,left,nil,excluded:excluded(),now:now) else { return }
+        let source = board.types?.contains(Board.source) == true ? board.string(forType:Board.source) : nil
         guard !Self.hidden(front?.bundleIdentifier,left,source,excluded:excluded(),now:now) else { return }
         switch Board.read(board) {
         case .nothing: return

@@ -33,6 +33,8 @@ final class ClipModel: ObservableObject {
     @Published var message = ""
     @Published var warning: String?
     @Published var access = false
+    /// Only chosen apps take a paste, which macOS 27.3 made possible.
+    @Published var limited = false
     /// While this is set the list waits and the keys belong to the text.
     @Published var draft: Draft?
     /// Why the key that opens the list may not work.
@@ -73,6 +75,8 @@ final class ClipModel: ObservableObject {
     var toast: (String) -> Void = { _ in }
     /// Presses ⌘V in the app that was in front all along.
     var press: (@escaping () -> Void) -> Void = { $0() }
+    /// The name of the app in front when it is not among the chosen ones.
+    var leftOut: () -> String? = { nil }
     var wrote: (Int?) -> Void = { _ in }
     var changed: (Preferences) -> Void = { _ in }
     var queueChanged: (Int) -> Void = { _ in }
@@ -259,9 +263,13 @@ final class ClipModel: ObservableObject {
     /// Closes the list and presses ⌘V, or says how to go on when that is not possible.
     private func deliver(_ done: @escaping () -> Void = {}) {
         close()
-        if prefs.paste && access { press(done) }
-        else { toast(prefs.paste ? "복사했습니다 · 바로 붙여넣으려면 설정에서 권한을 허용하세요" : "복사했습니다"); done() }
+        if prefs.paste && access {
+            if let note = leftOutNote { toast(note) }
+            press(done)
+        } else { toast(prefs.paste ? "복사했습니다 · 바로 붙여넣으려면 설정에서 권한을 허용하세요" : "복사했습니다"); done() }
     }
+    /// ⌘V is still sent, because macOS may ask about the app at that moment or let the key through.
+    private var leftOutNote: String? { leftOut().map { "‘\($0)’ 앱은 허용한 앱이 아닙니다 · 붙지 않으면 ⌘V를 직접 누르세요" } }
     func paste(plain: Bool = false) { paste(subjects,plain:plain) }
     func paste(_ clips: [Clip], plain: Bool = false) {
         switch PastePlan.make(clips) {
@@ -281,6 +289,7 @@ final class ClipModel: ObservableObject {
             }
             clips.reversed().forEach { history.touch($0.id) }
             close()
+            if let name = leftOut() { toast("‘\(name)’ 앱은 허용한 앱이 아닙니다 · 붙지 않으면 설정에서 권한을 확인하세요") }
             series(clips[...],plain:plain)
             return
         }
@@ -334,7 +343,8 @@ final class ClipModel: ObservableObject {
             pressing = true
             press { [weak self] in self?.pressing = false }
         }
-        if left > 0 {
+        if prefs.paste && access, let note = leftOutNote { toast(note + (left > 0 ? " · \(left)개 남음" : "")) }
+        else if left > 0 {
             let how = prefs.key.isOff ? "메뉴 막대에서 다음 항목을 붙여넣으세요" : "\(prefs.key.label)로 다음 항목"
             toast((prefs.paste && access ? "" : "⌘V로 붙여넣으세요 · ") + "\(left)개 남음 · \(how)")
         } else { toast(prefs.paste && access ? "모두 붙여넣었습니다" : "마지막 항목입니다 · ⌘V로 붙여넣으세요") }

@@ -51,7 +51,13 @@ struct SettingsView: View {
                 Toggle("고르면 바로 붙여넣기",isOn:$model.prefs.paste)
                 if model.prefs.paste && !model.access {
                     HStack {
-                        note("시스템 설정의 ‘\(ControlPermission.current.name)’에서 DachsClip을 허용하세요. ⌘V를 대신 누르는 데만 씁니다.")
+                        note(ControlPermission.current.steps)
+                        Spacer()
+                        Button("설정 열기") { ControlPermission.request() }
+                    }
+                } else if model.prefs.paste && model.limited {
+                    HStack {
+                        note("고른 앱에만 붙여넣습니다. 앱을 더하려면 시스템 설정의 ‘\(ControlPermission.current.name)’에서 DachsClip 옆 ⓘ를 누르세요.")
                         Spacer()
                         Button("설정 열기") { ControlPermission.request() }
                     }
